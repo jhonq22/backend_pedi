@@ -24,13 +24,19 @@ const solicitudRoutes = require('./routes/solicitudRoutes');
 const dptRoutes = require('./routes/dptRoutes');
 const precargaReferenciaRoutes = require('./routes/precargaReferenciaRoutes');
 const centroSaludRoutes = require('./routes/centroSaludRoutes');
+const epi12Routes = require('./routes/epi12Routes');
+const examenesRealizadosRoutes = require('./routes/examenesRealizadosRoutes');
+const { UPLOADS_ROOT, ensureUploadDirs } = require('./controllers/examenesRealizadosController');
 
 const app = express();
+
+ensureUploadDirs();
 
 // Middlewares globales
 app.use(cors());
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
+app.use('/uploads', express.static(UPLOADS_ROOT));
 
 // Rutas de la API REST
 app.use('/api/users', userRoutes);
@@ -52,6 +58,8 @@ app.use('/api/evoluciones', evolucionRoutes);
 app.use('/api/egresos', egresoRoutes);
 app.use('/api/referencias', precargaReferenciaRoutes);
 app.use('/api/centros-salud', centroSaludRoutes);
+app.use('/api/epi12', epi12Routes);
+app.use('/api/examenes-realizados', examenesRealizadosRoutes);
 
 // Ruta base para comprobación de estado y documentación de endpoints
 app.get('/', (req, res) => {

@@ -64,8 +64,10 @@ const replaceEvaluacionesReferencia = async (connection, registroSolicitudId, pa
         if (!ev || !ev.tipo) continue;
 
         const estado = ev.estado ? String(ev.estado).trim() : 'No documentado';
-        const fecha = estado === 'Sí' ? sanitizeYMD(ev.fecha) : null;
-        const resumen = estado === 'Sí' && ev.resumen ? String(ev.resumen).trim() : null;
+        const estadoUp = estado.toUpperCase();
+        const esEstadoSi = estadoUp === 'SÍ' || estadoUp === 'SI';
+        const fecha = esEstadoSi ? sanitizeYMD(ev.fecha) : null;
+        const resumen = esEstadoSi && ev.resumen ? String(ev.resumen).trim() : null;
 
         await connection.query(
             `INSERT INTO referencia_evaluacion (
@@ -88,6 +90,44 @@ const replaceEvaluacionesReferencia = async (connection, registroSolicitudId, pa
         count++;
     }
     return count;
+};
+
+/**
+ * Sincroniza los documentos adjuntos en `referencia_documento` asociados a un `registro_solicitud_id`
+ */
+const syncDocumentosReferencia = async (connection, registroSolicitudId, pacienteId, documentos = [], audit) => {
+    const docsArray = Array.isArray(documentos) ? documentos : [];
+    const activeIds = docsArray.map(d => Number(d?.id || d)).filter(n => n > 0 && !isNaN(n));
+
+    if (activeIds.length > 0) {
+        await connection.query(
+            `UPDATE referencia_documento
+             SET estatus = 0, audit_usu_id = ?, audit_ip = ?, audit_dep_id = ?
+             WHERE registro_solicitud_id = ? AND id NOT IN (?)`,
+            [audit.audit_usu_id, audit.audit_ip, audit.audit_dep_id, registroSolicitudId, activeIds]
+        );
+        for (const doc of docsArray) {
+            const docId = Number(doc?.id || doc);
+            if (!docId || isNaN(docId)) continue;
+            const desc = doc?.descripcion ? String(doc.descripcion).trim().slice(0, 255) : null;
+            await connection.query(
+                `UPDATE referencia_documento
+                 SET registro_solicitud_id = ?, paciente_id = ?, descripcion = COALESCE(?, descripcion),
+                     estatus = 1, audit_usu_id = ?, audit_ip = ?, audit_dep_id = ?
+                 WHERE id = ?`,
+                [registroSolicitudId, pacienteId, desc, audit.audit_usu_id, audit.audit_ip, audit.audit_dep_id, docId]
+            );
+        }
+    } else {
+        await connection.query(
+            `UPDATE referencia_documento
+             SET estatus = 0, audit_usu_id = ?, audit_ip = ?, audit_dep_id = ?
+             WHERE registro_solicitud_id = ?`,
+            [audit.audit_usu_id, audit.audit_ip, audit.audit_dep_id, registroSolicitudId]
+        );
+    }
+
+    return activeIds.length;
 };
 
 /**
@@ -115,5 +155,6 @@ const registrarHistorialReferencia = async (connection, registroSolicitudId, pac
 module.exports = {
     replaceLaboratoriosReferencia,
     replaceEvaluacionesReferencia,
+    syncDocumentosReferencia,
     registrarHistorialReferencia
 };

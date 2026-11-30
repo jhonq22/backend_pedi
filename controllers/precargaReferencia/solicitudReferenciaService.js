@@ -41,6 +41,7 @@ const upsertSolicitudReferencia = async (connection, pacienteId, body, user, aud
         medico_nombre_completo,
         medico_documento,
         medico_especialidad,
+        medico_especialidad_otra,
         medico_mms,
         medico_cm,
         completitud_porcentaje = 0
@@ -109,11 +110,12 @@ const upsertSolicitudReferencia = async (connection, pacienteId, body, user, aud
     }
 
     const cirugiaEstadoFinal = cirugia_paliativa_estado || 'Desconocido';
-    const cirugiaTipoFinal = cirugiaEstadoFinal === 'Sí' && cirugia_paliativa_tipo
+    const esCirugiaSi = ['SÍ', 'SI'].includes(String(cirugiaEstadoFinal).trim().toUpperCase());
+    const cirugiaTipoFinal = esCirugiaSi && cirugia_paliativa_tipo
         ? String(cirugia_paliativa_tipo).trim().slice(0, 255)
         : null;
     let cirugiaFechaFinal = null;
-    if (cirugiaEstadoFinal === 'Sí' && cirugia_paliativa_fecha && String(cirugia_paliativa_fecha).trim() !== '') {
+    if (esCirugiaSi && cirugia_paliativa_fecha && String(cirugia_paliativa_fecha).trim() !== '') {
         const fCir = String(cirugia_paliativa_fecha).trim();
         if (!isValidYMD(fCir)) {
             const err = new Error('La fecha de cirugía paliativa no es válida.');
@@ -126,6 +128,10 @@ const upsertSolicitudReferencia = async (connection, pacienteId, body, user, aud
     const medicoNombreClean = medico_nombre_completo ? String(medico_nombre_completo).trim().slice(0, 150) : null;
     const medicoDocClean = medico_documento ? String(medico_documento).trim().slice(0, 50) : null;
     const medicoEspClean = medico_especialidad ? String(medico_especialidad).trim().slice(0, 100) : null;
+    const esEspecialidadOtra = String(medicoEspClean || '').trim().toUpperCase() === 'OTRA';
+    const medicoEspOtraClean = esEspecialidadOtra && medico_especialidad_otra
+        ? String(medico_especialidad_otra).trim().slice(0, 150)
+        : null;
 
     if (medicoNombreClean && !SOLO_LETRAS_NOMBRE_REGEX.test(medicoNombreClean)) {
         const err = new Error('El nombre y apellidos del médico remitente solo debe contener letras y acentos (sin números ni caracteres especiales).');
@@ -153,6 +159,11 @@ const upsertSolicitudReferencia = async (connection, pacienteId, body, user, aud
             err.statusCode = 400;
             throw err;
         }
+        if (esEspecialidadOtra && !medicoEspOtraClean) {
+            const err = new Error('Debe especificar la especialidad del médico remitente.');
+            err.statusCode = 400;
+            throw err;
+        }
     }
 
     const diagMotivoCorto = (dx_cardiologico_texto || motivo_referencia || 'Referencia cardiológica pediátrica').slice(0, 250);
@@ -160,15 +171,17 @@ const upsertSolicitudReferencia = async (connection, pacienteId, body, user, aud
 
     let finalSolicitudId = solicitudIdExistente ? Number(solicitudIdExistente) : null;
     let estadoAnterior = null;
+    let correlativoCentroFinal = null;
 
     if (finalSolicitudId) {
-        const [prevRows] = await connection.query('SELECT id, estado_referencia, fecha_envio_referencia FROM registro_solicitud WHERE id = ? LIMIT 1', [finalSolicitudId]);
+        const [prevRows] = await connection.query('SELECT id, estado_referencia, fecha_envio_referencia, correlativo_centro FROM registro_solicitud WHERE id = ? LIMIT 1', [finalSolicitudId]);
         if (prevRows.length === 0) {
             const err = new Error('El registro de solicitud de referencia no existe.');
             err.statusCode = 404;
             throw err;
         }
         estadoAnterior = prevRows[0].estado_referencia || 'Borrador';
+        correlativoCentroFinal = prevRows[0].correlativo_centro || null;
         const fechaEnvioFinal = prevRows[0].fecha_envio_referencia || fechaEnvio;
 
         await connection.query(
@@ -193,6 +206,7 @@ const upsertSolicitudReferencia = async (connection, pacienteId, body, user, aud
                 medico_nombre_completo = ?,
                 medico_documento = ?,
                 medico_especialidad = ?,
+                medico_especialidad_otra = ?,
                 medico_mms = ?,
                 medico_cm = ?,
                 completitud_porcentaje = ?,
@@ -222,9 +236,10 @@ const upsertSolicitudReferencia = async (connection, pacienteId, body, user, aud
                 cirugiaEstadoFinal,
                 cirugiaTipoFinal,
                 cirugiaFechaFinal,
-                medico_nombre_completo || null,
-                medico_documento || null,
-                medico_especialidad || null,
+                medicoNombreClean,
+                medicoDocClean,
+                medicoEspClean,
+                medicoEspOtraClean,
                 medico_mms || null,
                 medico_cm || null,
                 Number(completitud_porcentaje) || 0,
@@ -239,23 +254,30 @@ const upsertSolicitudReferencia = async (connection, pacienteId, body, user, aud
             ]
         );
     } else {
+        const [corrRows] = await connection.query(
+            'SELECT COALESCE(MAX(correlativo_centro), 0) + 1 AS next_corr FROM registro_solicitud WHERE centro_salud_id = ?',
+            [finalCentroId]
+        );
+        correlativoCentroFinal = Number(corrRows[0]?.next_corr || 1);
+
         const [insSol] = await connection.query(
             `INSERT INTO registro_solicitud (
-                paciente_id, centro_salud_id, centro_origen_nombre, tipo_operacion_id,
+                paciente_id, centro_salud_id, centro_origen_nombre, correlativo_centro, tipo_operacion_id,
                 fecha_solicitud, fecha_referencia, prioridad_solicitada, tipo_cita_id,
                 diagnostico_motivo, dx_cardiologico_texto, dx_cardiologico_certeza,
                 estado_clinico_actual, motivo_referencia, dx_asociado_texto,
                 sugerencia_referencia, tratamiento_medico_texto, saturacion_o2,
                 cirugia_paliativa_estado, cirugia_paliativa_tipo, cirugia_paliativa_fecha,
-                medico_nombre_completo, medico_documento, medico_especialidad,
+                medico_nombre_completo, medico_documento, medico_especialidad, medico_especialidad_otra,
                 medico_mms, medico_cm, completitud_porcentaje, usuario_referencia_id,
                 paciente_edad_referencia, estatus, estado_referencia, fecha_envio_referencia,
                 observacion_general, audit_usu_id, audit_ip, audit_dep_id
-            ) VALUES (?, ?, ?, 1, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            ) VALUES (?, ?, ?, ?, 1, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
             [
                 pacienteId,
                 finalCentroId,
                 finalCentroNombre,
+                correlativoCentroFinal,
                 fechaRefFinal,
                 fechaRefFinal,
                 prioridad_solicitada,
@@ -271,9 +293,10 @@ const upsertSolicitudReferencia = async (connection, pacienteId, body, user, aud
                 cirugiaEstadoFinal,
                 cirugiaTipoFinal,
                 cirugiaFechaFinal,
-                medico_nombre_completo || null,
-                medico_documento || null,
-                medico_especialidad || null,
+                medicoNombreClean,
+                medicoDocClean,
+                medicoEspClean,
+                medicoEspOtraClean,
                 medico_mms || null,
                 medico_cm || null,
                 Number(completitud_porcentaje) || 0,
@@ -314,18 +337,24 @@ const upsertSolicitudReferencia = async (connection, pacienteId, body, user, aud
 
     return {
         registro_solicitud_id: finalSolicitudId,
+        correlativo_centro: correlativoCentroFinal,
         estado_referencia: estadoReferenciaFinal,
         estado_anterior: estadoAnterior
     };
 };
 
 /**
- * Actualiza únicamente los campos de programación de cita (fecha_cita, tipo_cita_id,
- * procedimiento_planificado_id, diagnostico_motivo_id y diagnostico_motivo) para rol_id = 2 (Red de Enlace)
+ * Actualiza los campos de programación de cita y datos clínicos de referencia
+ * permitidos para rol_id = 2 (Red de Enlace)
  */
 const updateCitaRedEnlace = async (connection, solicitudId, body, audit) => {
     const [prevRows] = await connection.query(
-        'SELECT id, estado_referencia, estatus FROM registro_solicitud WHERE id = ? LIMIT 1',
+        `SELECT id, paciente_id, estado_referencia, estatus,
+                dx_cardiologico_texto, dx_cardiologico_certeza, estado_clinico_actual,
+                motivo_referencia, dx_asociado_texto, sugerencia_referencia,
+                tratamiento_medico_texto, saturacion_o2,
+                cirugia_paliativa_estado, cirugia_paliativa_tipo, cirugia_paliativa_fecha
+         FROM registro_solicitud WHERE id = ? LIMIT 1`,
         [solicitudId]
     );
     if (prevRows.length === 0) {
@@ -333,6 +362,7 @@ const updateCitaRedEnlace = async (connection, solicitudId, body, audit) => {
         err.statusCode = 404;
         throw err;
     }
+    const prev = prevRows[0];
 
     let fechaCitaFinal = null;
     if (body.fecha_cita !== undefined && body.fecha_cita !== null && String(body.fecha_cita).trim() !== '') {
@@ -377,7 +407,79 @@ const updateCitaRedEnlace = async (connection, solicitudId, body, audit) => {
         if (diagRows.length > 0) diagMotivoTexto = diagRows[0].nombre;
     }
 
-    const estadoActual = prevRows[0].estatus || 'Pendiente';
+    // Datos clínicos de referencia editables por Red de Enlace
+    const hasClinicos = [
+        'dx_cardiologico_texto',
+        'dx_cardiologico_certeza',
+        'estado_clinico_actual',
+        'motivo_referencia',
+        'dx_asociado_texto',
+        'sugerencia_referencia',
+        'tratamiento_medico_texto',
+        'saturacion_o2',
+        'cirugia_paliativa_estado'
+    ].some((k) => body[k] !== undefined);
+
+    const dxCardioFinal = body.dx_cardiologico_texto !== undefined
+        ? (body.dx_cardiologico_texto ? String(body.dx_cardiologico_texto).trim().slice(0, 500) : null)
+        : prev.dx_cardiologico_texto;
+    const certezaFinal = body.dx_cardiologico_certeza !== undefined
+        ? (body.dx_cardiologico_certeza ? String(body.dx_cardiologico_certeza).trim().slice(0, 50) : null)
+        : prev.dx_cardiologico_certeza;
+    const estadoClinicoFinal = body.estado_clinico_actual !== undefined
+        ? (body.estado_clinico_actual ? String(body.estado_clinico_actual).trim().slice(0, 50) : null)
+        : prev.estado_clinico_actual;
+    const motivoRefFinal = body.motivo_referencia !== undefined
+        ? (body.motivo_referencia ? String(body.motivo_referencia).trim() : null)
+        : prev.motivo_referencia;
+    const dxAsociadoFinal = body.dx_asociado_texto !== undefined
+        ? (body.dx_asociado_texto ? String(body.dx_asociado_texto).trim() : null)
+        : prev.dx_asociado_texto;
+    const sugerenciaFinal = body.sugerencia_referencia !== undefined
+        ? (body.sugerencia_referencia ? String(body.sugerencia_referencia).trim() : null)
+        : prev.sugerencia_referencia;
+    const tratamientoFinal = body.tratamiento_medico_texto !== undefined
+        ? (body.tratamiento_medico_texto ? String(body.tratamiento_medico_texto).trim() : null)
+        : prev.tratamiento_medico_texto;
+
+    let satO2Final = prev.saturacion_o2;
+    if (body.saturacion_o2 !== undefined) {
+        if (body.saturacion_o2 === null || String(body.saturacion_o2).trim() === '') {
+            satO2Final = null;
+        } else {
+            const numSat = Number(body.saturacion_o2);
+            if (isNaN(numSat) || numSat < 0 || numSat > 100) {
+                const err = new Error('La saturación de O₂ debe ser un valor numérico entre 0 y 100.');
+                err.statusCode = 400;
+                throw err;
+            }
+            satO2Final = numSat;
+        }
+    }
+
+    const cirugiaEstadoFinal = body.cirugia_paliativa_estado !== undefined
+        ? (body.cirugia_paliativa_estado || 'Desconocido')
+        : prev.cirugia_paliativa_estado;
+    const esCirugiaSi = ['SÍ', 'SI'].includes(String(cirugiaEstadoFinal || '').trim().toUpperCase());
+    const cirugiaTipoFinal = body.cirugia_paliativa_tipo !== undefined || body.cirugia_paliativa_estado !== undefined
+        ? (esCirugiaSi && body.cirugia_paliativa_tipo ? String(body.cirugia_paliativa_tipo).trim().slice(0, 255) : null)
+        : prev.cirugia_paliativa_tipo;
+    let cirugiaFechaFinal = prev.cirugia_paliativa_fecha;
+    if (body.cirugia_paliativa_fecha !== undefined || body.cirugia_paliativa_estado !== undefined) {
+        if (esCirugiaSi && body.cirugia_paliativa_fecha && String(body.cirugia_paliativa_fecha).trim() !== '') {
+            const fCir = String(body.cirugia_paliativa_fecha).trim();
+            if (!isValidYMD(fCir)) {
+                const err = new Error('La fecha de cirugía paliativa no es válida.');
+                err.statusCode = 400;
+                throw err;
+            }
+            cirugiaFechaFinal = fCir;
+        } else {
+            cirugiaFechaFinal = null;
+        }
+    }
+
+    const estadoActual = prev.estatus || 'Pendiente';
     const nuevoEstatus = (fechaCitaFinal && (estadoActual === 'Borrador' || estadoActual === 'Pendiente'))
         ? 'Programada'
         : estadoActual;
@@ -389,6 +491,17 @@ const updateCitaRedEnlace = async (connection, solicitudId, body, audit) => {
             procedimiento_planificado_id = ?,
             diagnostico_motivo_id = ?,
             diagnostico_motivo = ?,
+            dx_cardiologico_texto = ?,
+            dx_cardiologico_certeza = ?,
+            estado_clinico_actual = ?,
+            motivo_referencia = ?,
+            dx_asociado_texto = ?,
+            sugerencia_referencia = ?,
+            tratamiento_medico_texto = ?,
+            saturacion_o2 = ?,
+            cirugia_paliativa_estado = ?,
+            cirugia_paliativa_tipo = ?,
+            cirugia_paliativa_fecha = ?,
             estatus = ?,
             audit_usu_id = ?,
             audit_ip = ?,
@@ -400,6 +513,17 @@ const updateCitaRedEnlace = async (connection, solicitudId, body, audit) => {
             procPlanificadoIdFinal,
             diagMotivoIdFinal,
             diagMotivoTexto,
+            dxCardioFinal,
+            certezaFinal,
+            estadoClinicoFinal,
+            motivoRefFinal,
+            dxAsociadoFinal,
+            sugerenciaFinal,
+            tratamientoFinal,
+            satO2Final,
+            cirugiaEstadoFinal,
+            cirugiaTipoFinal,
+            cirugiaFechaFinal,
             nuevoEstatus,
             audit.audit_usu_id,
             audit.audit_ip,
@@ -408,9 +532,31 @@ const updateCitaRedEnlace = async (connection, solicitudId, body, audit) => {
         ]
     );
 
+    if (hasClinicos && body.cirugia_paliativa_estado !== undefined) {
+        await connection.query('DELETE FROM referencia_cirugia_previa WHERE registro_solicitud_id = ?', [solicitudId]);
+        if (cirugiaEstadoFinal && cirugiaEstadoFinal !== 'Desconocido') {
+            await connection.query(
+                `INSERT INTO referencia_cirugia_previa (
+                    registro_solicitud_id, paciente_id, cirugia_paliativa_estado, tipo_cirugia, fecha_cirugia,
+                    estatus, audit_usu_id, audit_ip, audit_dep_id
+                ) VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?)`,
+                [
+                    solicitudId,
+                    prev.paciente_id,
+                    cirugiaEstadoFinal,
+                    cirugiaTipoFinal,
+                    cirugiaFechaFinal,
+                    audit.audit_usu_id,
+                    audit.audit_ip,
+                    audit.audit_dep_id
+                ]
+            );
+        }
+    }
+
     return {
         registro_solicitud_id: Number(solicitudId),
-        estado_referencia: prevRows[0].estado_referencia || 'Borrador',
+        estado_referencia: prev.estado_referencia || 'Borrador',
         estatus: nuevoEstatus
     };
 };

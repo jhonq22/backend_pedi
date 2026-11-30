@@ -62,15 +62,54 @@ const derivarCodigoHCIL = (datos) => {
     if (datos.numero_documento && !esNoPosee) {
         return String(datos.numero_documento).trim().toUpperCase();
     }
-    // Si no posee documento formal y se utiliza la cédula materna + número de hijo + R
+    // Si no posee documento formal y se utiliza la cédula materna + número de hijo + R (sin anteponer V)
     if (datos.cedula_madre_numero && datos.numero_hijo) {
-        const prefijo = (datos.cedula_madre_prefijo || 'V').trim().toUpperCase();
+        const prefijo = (datos.cedula_madre_prefijo || '').trim().toUpperCase();
+        const prefSinV = prefijo && prefijo !== 'V' ? prefijo : '';
         const cedula = String(datos.cedula_madre_numero).trim().replace(/\D/g, '');
         const hijo = String(datos.numero_hijo).trim();
-        return `${prefijo}${cedula}${hijo}R`;
+        return `${prefSinV}${cedula}${hijo}R`;
     }
-    // Caso de contingencia provisional
-    return `HCIL-${Date.now().toString().slice(-8)}`;
+    // Caso de contingencia provisional (numérico, sin prefijo V)
+    return `${Date.now().toString().slice(-8)}`;
+};
+
+/**
+ * Normaliza nombres/apellidos de contacto entre formato separado (4 campos) y combinado
+ */
+const normalizarNombreContacto = ({
+    primer_nombre,
+    segundo_nombre,
+    primer_apellido,
+    segundo_apellido,
+    nombres,
+    apellidos
+} = {}) => {
+    const splitTwo = (raw) => {
+        const clean = String(raw || '').trim().replace(/\s+/g, ' ');
+        if (!clean) return { p1: null, p2: null };
+        const idx = clean.indexOf(' ');
+        if (idx === -1) return { p1: clean.slice(0, 60), p2: null };
+        return { p1: clean.slice(0, idx).slice(0, 60), p2: clean.slice(idx + 1).trim().slice(0, 60) || null };
+    };
+    const p1 = primer_nombre && String(primer_nombre).trim() ? String(primer_nombre).trim().slice(0, 60) : splitTwo(nombres).p1;
+    const p2 = primer_nombre && String(primer_nombre).trim()
+        ? (segundo_nombre && String(segundo_nombre).trim() ? String(segundo_nombre).trim().slice(0, 60) : null)
+        : splitTwo(nombres).p2;
+    const a1 = primer_apellido && String(primer_apellido).trim() ? String(primer_apellido).trim().slice(0, 60) : splitTwo(apellidos).p1;
+    const a2 = primer_apellido && String(primer_apellido).trim()
+        ? (segundo_apellido && String(segundo_apellido).trim() ? String(segundo_apellido).trim().slice(0, 60) : null)
+        : splitTwo(apellidos).p2;
+    const nombresJoined = [p1, p2].filter(Boolean).join(' ').slice(0, 120) || (nombres ? String(nombres).trim().slice(0, 120) : null);
+    const apellidosJoined = [a1, a2].filter(Boolean).join(' ').slice(0, 120) || (apellidos ? String(apellidos).trim().slice(0, 120) : null);
+    return {
+        primer_nombre: p1,
+        segundo_nombre: p2,
+        primer_apellido: a1,
+        segundo_apellido: a2,
+        nombres: nombresJoined,
+        apellidos: apellidosJoined
+    };
 };
 
 /**
@@ -78,22 +117,110 @@ const derivarCodigoHCIL = (datos) => {
  */
 const getPacientes = async (req, res) => {
     try {
-        const { q, estatus = 1, limit = 50, offset = 0 } = req.query;
+        const { q, estatus = 1, fecha, fecha_inicio, fecha_fin, fecha_desde, fecha_hasta, limit = 50, offset = 0 } = req.query;
 
-        let query = `
+        const whereClauses = ['p.estatus = ?'];
+        const whereParams = [estatus];
+
+        // Si es Red de Enlace (rol_id = 2), filtrar solo pacientes con solicitudes en su centro_salud_id
+        if (Number(req.usuario?.rol_id) === 2) {
+            const rawCentro = req.usuario?.centro_salud_id;
+            const centrosIds = Array.isArray(rawCentro)
+                ? rawCentro.map(Number).filter(n => !isNaN(n))
+                : String(rawCentro || '')
+                    .replace(/[\[\]\s"]/g, '')
+                    .split(',')
+                    .map(Number)
+                    .filter(n => n > 0 && !isNaN(n));
+
+            if (centrosIds.length > 0) {
+                whereClauses.push('EXISTS (SELECT 1 FROM registro_solicitud rs WHERE rs.paciente_id = p.id AND rs.centro_salud_id IN (?))');
+                whereParams.push(centrosIds);
+            } else {
+                whereClauses.push('1 = 0');
+            }
+        }
+
+        if (q) {
+            whereClauses.push(`(
+                p.numero_historia_clinica LIKE ? OR
+                p.numero_documento LIKE ? OR
+                p.cedula_madre_numero LIKE ? OR
+                p.primer_nombre LIKE ? OR
+                p.primer_apellido LIKE ? OR
+                CONCAT_WS(' ', p.primer_nombre, p.primer_apellido) LIKE ?
+            )`);
+            const term = `%${q}%`;
+            whereParams.push(term, term, term, term, term, term);
+        }
+
+        const fInicioRaw = fecha_inicio || fecha_desde;
+        const fFinRaw = fecha_fin || fecha_hasta;
+        const desdeStr = fInicioRaw ? String(fInicioRaw).trim().slice(0, 10) : '';
+        const hastaStr = fFinRaw ? String(fFinRaw).trim().slice(0, 10) : '';
+
+        if (fecha) {
+            const fechaStr = String(fecha).trim().slice(0, 10);
+            if (fechaStr) {
+                whereClauses.push(`(
+                    DATE(p.fecha_creacion) = ? OR
+                    EXISTS (
+                        SELECT 1 FROM registro_solicitud rs_f
+                        WHERE rs_f.paciente_id = p.id
+                          AND (DATE(rs_f.fecha_cita) = ? OR DATE(rs_f.fecha_solicitud) = ?)
+                    )
+                )`);
+                whereParams.push(fechaStr, fechaStr, fechaStr);
+            }
+        } else if (desdeStr || hastaStr) {
+            const creacionConds = [];
+            const creacionParams = [];
+            const solConds = [];
+            const solParams = [];
+
+            if (desdeStr) {
+                creacionConds.push('DATE(p.fecha_creacion) >= ?');
+                creacionParams.push(desdeStr);
+                solConds.push('DATE(COALESCE(rs_f.fecha_cita, rs_f.fecha_solicitud)) >= ?');
+                solParams.push(desdeStr);
+            }
+            if (hastaStr) {
+                creacionConds.push('DATE(p.fecha_creacion) <= ?');
+                creacionParams.push(hastaStr);
+                solConds.push('DATE(COALESCE(rs_f.fecha_cita, rs_f.fecha_solicitud)) <= ?');
+                solParams.push(hastaStr);
+            }
+
+            whereClauses.push(`(
+                (${creacionConds.join(' AND ')}) OR
+                EXISTS (
+                    SELECT 1 FROM registro_solicitud rs_f
+                    WHERE rs_f.paciente_id = p.id
+                      AND (${solConds.join(' AND ')})
+                )
+            )`);
+            whereParams.push(...creacionParams, ...solParams);
+        }
+
+        const whereSql = whereClauses.join(' AND ');
+
+        const query = `
             SELECT 
                 p.id,
                 p.numero_historia_clinica,
                 p.tipo_documento_id,
+                p.tipo_documento,
+                p.prefijo_documento,
                 COALESCE(
                     td.nombre,
                     CASE 
-                        WHEN p.tipo_documento = 'cedula' THEN 'Cédula'
-                        WHEN p.tipo_documento = 'pasaporte' THEN 'Pasaporte'
-                        WHEN p.tipo_documento = 'no_posee' THEN 'No posee'
+                        WHEN LOWER(p.tipo_documento) = 'cedula' THEN 'CÉDULA'
+                        WHEN LOWER(p.tipo_documento) = 'pasaporte' THEN 'PASAPORTE'
+                        WHEN LOWER(p.tipo_documento) IN ('no_posee', 'no_cedulado') THEN 'NO CEDULADO'
+                        WHEN LOWER(p.tipo_documento) = 'sin_documento' THEN 'SIN DOCUMENTO'
                         ELSE NULL
                     END,
-                    'Documento'
+                    'CÉDULA'
                 ) AS tipo_documento_nombre,
                 p.numero_documento,
                 p.es_cedula_madre,
@@ -118,8 +245,19 @@ const getPacientes = async (req, res) => {
                 p.parroquia_residencia,
                 p.direccion_completa,
                 COALESCE(NULLIF(p.contacto_telefono_principal, ''), c.telefono_principal) AS contacto_telefono_principal,
-                p.contacto_nombres,
-                p.contacto_apellidos,
+                p.contacto_primer_nombre,
+                p.contacto_segundo_nombre,
+                p.contacto_primer_apellido,
+                p.contacto_segundo_apellido,
+                COALESCE(NULLIF(CONCAT_WS(' ', p.contacto_primer_nombre, p.contacto_segundo_nombre), ''), p.contacto_nombres) AS contacto_nombres,
+                COALESCE(NULLIF(CONCAT_WS(' ', p.contacto_primer_apellido, p.contacto_segundo_apellido), ''), p.contacto_apellidos) AS contacto_apellidos,
+                (
+                    SELECT rs_last.fecha_cita
+                    FROM registro_solicitud rs_last
+                    WHERE rs_last.paciente_id = p.id
+                    ORDER BY rs_last.id DESC
+                    LIMIT 1
+                ) AS fecha_cita_programada,
                 p.estatus,
                 p.fecha_creacion,
                 p.fecha_actualizacion
@@ -127,61 +265,15 @@ const getPacientes = async (req, res) => {
             LEFT JOIN lista_tipo_general td ON p.tipo_documento_id = td.id AND td.tipo = 'tipo_documento'
             LEFT JOIN lista_tipo_general s ON p.sexo_id = s.id AND s.tipo = 'sexo'
             LEFT JOIN paciente_contacto_responsable c ON p.id = c.paciente_id AND c.estatus = 1
-            WHERE p.estatus = ?
+            WHERE ${whereSql}
+            ORDER BY p.id DESC
+            LIMIT ? OFFSET ?
         `;
 
-        const params = [estatus];
+        const [rows] = await db.query(query, [...whereParams, Number(limit), Number(offset)]);
 
-        // Si es Red de Enlace (rol_id = 2), filtrar solo pacientes con solicitudes en su centro_salud_id
-        let filtroCentroRol2 = '';
-        if (Number(req.usuario?.rol_id) === 2) {
-            const rawCentro = req.usuario?.centro_salud_id;
-            const centrosIds = Array.isArray(rawCentro)
-                ? rawCentro.map(Number).filter(n => !isNaN(n))
-                : String(rawCentro || '')
-                    .replace(/[\[\]\s"]/g, '')
-                    .split(',')
-                    .map(Number)
-                    .filter(n => n > 0 && !isNaN(n));
-
-            if (centrosIds.length > 0) {
-                filtroCentroRol2 = ' AND EXISTS (SELECT 1 FROM registro_solicitud rs WHERE rs.paciente_id = p.id AND rs.centro_salud_id IN (?))';
-                query += filtroCentroRol2;
-                params.push(centrosIds);
-            } else {
-                filtroCentroRol2 = ' AND 1 = 0';
-                query += filtroCentroRol2;
-            }
-        }
-
-        if (q) {
-            query += ` AND (
-                p.numero_historia_clinica LIKE ? OR
-                p.numero_documento LIKE ? OR
-                p.cedula_madre_numero LIKE ? OR
-                p.primer_nombre LIKE ? OR
-                p.primer_apellido LIKE ? OR
-                CONCAT_WS(' ', p.primer_nombre, p.primer_apellido) LIKE ?
-            )`;
-            const term = `%${q}%`;
-            params.push(term, term, term, term, term, term);
-        }
-
-        query += ' ORDER BY p.id DESC LIMIT ? OFFSET ?';
-        params.push(Number(limit), Number(offset));
-
-        const [rows] = await db.query(query, params);
-
-        // Contar total para paginación
-        const countParams = [estatus];
-        let countQuery = `SELECT COUNT(*) as total FROM paciente p WHERE p.estatus = ?`;
-        if (filtroCentroRol2) {
-            countQuery += filtroCentroRol2;
-            if (filtroCentroRol2.includes('IN (?)')) {
-                countParams.push(params[1]);
-            }
-        }
-        const [totalRows] = await db.query(countQuery, countParams);
+        const countQuery = `SELECT COUNT(*) as total FROM paciente p WHERE ${whereSql}`;
+        const [totalRows] = await db.query(countQuery, whereParams);
 
         res.json({
             status: 'success',
@@ -310,10 +402,22 @@ const getPacientePorId = async (req, res) => {
         paciente.etnias = parseJsonField(paciente.etnias);
 
         // Si contactos en tabla secundaria está vacía, pero existen datos directos:
-        if (contactos.length === 0 && (paciente.contacto_nombres || paciente.contacto_telefono_principal)) {
-            contactos.push({
+        if (contactos.length === 0 && (paciente.contacto_primer_nombre || paciente.contacto_nombres || paciente.contacto_telefono_principal)) {
+            const normDirecto = normalizarNombreContacto({
+                primer_nombre: paciente.contacto_primer_nombre,
+                segundo_nombre: paciente.contacto_segundo_nombre,
+                primer_apellido: paciente.contacto_primer_apellido,
+                segundo_apellido: paciente.contacto_segundo_apellido,
                 nombres: paciente.contacto_nombres,
-                apellidos: paciente.contacto_apellidos,
+                apellidos: paciente.contacto_apellidos
+            });
+            contactos.push({
+                primer_nombre: normDirecto.primer_nombre,
+                segundo_nombre: normDirecto.segundo_nombre,
+                primer_apellido: normDirecto.primer_apellido,
+                segundo_apellido: normDirecto.segundo_apellido,
+                nombres: normDirecto.nombres,
+                apellidos: normDirecto.apellidos,
                 parentesco: paciente.contacto_parentesco || 'Madre',
                 parentesco_nombre: paciente.contacto_parentesco || 'Madre',
                 parentesco_otro: paciente.contacto_parentesco_otro,
@@ -326,18 +430,36 @@ const getPacientePorId = async (req, res) => {
                 correo_electronico: paciente.contacto_correo_electronico,
                 red_social: paciente.contacto_red_social
             });
-        } else if (contactos.length > 0 && !paciente.contacto_nombres) {
-            paciente.contacto_nombres = contactos[0].nombres;
-            paciente.contacto_apellidos = contactos[0].apellidos;
-            paciente.contacto_parentesco = contactos[0].parentesco || contactos[0].parentesco_nombre;
-            paciente.contacto_parentesco_otro = contactos[0].parentesco_otro;
-            paciente.contacto_tipo_documento = contactos[0].tipo_documento || contactos[0].tipo_documento_nombre;
-            paciente.contacto_numero_documento = contactos[0].numero_documento;
-            paciente.contacto_telefono_principal = contactos[0].telefono_principal;
-            paciente.contacto_telefono_secundario = contactos[0].telefono_secundario;
-            paciente.contacto_telefono_adicional = contactos[0].telefono_adicional;
-            paciente.contacto_correo_electronico = contactos[0].correo_electronico;
-            paciente.contacto_red_social = contactos[0].red_social;
+        } else if (contactos.length > 0) {
+            const normC0 = normalizarNombreContacto({
+                primer_nombre: paciente.contacto_primer_nombre || contactos[0].primer_nombre,
+                segundo_nombre: paciente.contacto_segundo_nombre || contactos[0].segundo_nombre,
+                primer_apellido: paciente.contacto_primer_apellido || contactos[0].primer_apellido,
+                segundo_apellido: paciente.contacto_segundo_apellido || contactos[0].segundo_apellido,
+                nombres: paciente.contacto_nombres || contactos[0].nombres,
+                apellidos: paciente.contacto_apellidos || contactos[0].apellidos
+            });
+            paciente.contacto_primer_nombre = normC0.primer_nombre;
+            paciente.contacto_segundo_nombre = normC0.segundo_nombre;
+            paciente.contacto_primer_apellido = normC0.primer_apellido;
+            paciente.contacto_segundo_apellido = normC0.segundo_apellido;
+            if (!paciente.contacto_nombres) paciente.contacto_nombres = normC0.nombres;
+            if (!paciente.contacto_apellidos) paciente.contacto_apellidos = normC0.apellidos;
+            contactos[0].primer_nombre = contactos[0].primer_nombre || normC0.primer_nombre;
+            contactos[0].segundo_nombre = contactos[0].segundo_nombre || normC0.segundo_nombre;
+            contactos[0].primer_apellido = contactos[0].primer_apellido || normC0.primer_apellido;
+            contactos[0].segundo_apellido = contactos[0].segundo_apellido || normC0.segundo_apellido;
+            if (!contactos[0].nombres) contactos[0].nombres = normC0.nombres;
+            if (!contactos[0].apellidos) contactos[0].apellidos = normC0.apellidos;
+            if (!paciente.contacto_parentesco) paciente.contacto_parentesco = contactos[0].parentesco || contactos[0].parentesco_nombre;
+            if (!paciente.contacto_parentesco_otro) paciente.contacto_parentesco_otro = contactos[0].parentesco_otro;
+            if (!paciente.contacto_tipo_documento) paciente.contacto_tipo_documento = contactos[0].tipo_documento || contactos[0].tipo_documento_nombre;
+            if (!paciente.contacto_numero_documento) paciente.contacto_numero_documento = contactos[0].numero_documento;
+            if (!paciente.contacto_telefono_principal) paciente.contacto_telefono_principal = contactos[0].telefono_principal;
+            if (!paciente.contacto_telefono_secundario) paciente.contacto_telefono_secundario = contactos[0].telefono_secundario;
+            if (!paciente.contacto_telefono_adicional) paciente.contacto_telefono_adicional = contactos[0].telefono_adicional;
+            if (!paciente.contacto_correo_electronico) paciente.contacto_correo_electronico = contactos[0].correo_electronico;
+            if (!paciente.contacto_red_social) paciente.contacto_red_social = contactos[0].red_social;
         }
 
         paciente.contactos = contactos;
@@ -367,6 +489,7 @@ const createPaciente = async (req, res) => {
         const {
             tipo_documento_id,
             tipo_documento,
+            prefijo_documento,
             numero_documento,
             es_cedula_madre = 0,
             cedula_madre_prefijo,
@@ -421,11 +544,17 @@ const createPaciente = async (req, res) => {
             otros_idiomas = [],
             // Contactos
             contactos = [],
+            contacto_primer_nombre,
+            contacto_segundo_nombre,
+            contacto_primer_apellido,
+            contacto_segundo_apellido,
             contacto_nombres,
             contacto_apellidos,
+            contacto_nacionalidad,
             contacto_parentesco,
             contacto_parentesco_otro,
             contacto_tipo_documento,
+            contacto_prefijo_documento,
             contacto_numero_documento,
             contacto_telefono_principal,
             contacto_telefono_secundario,
@@ -493,11 +622,26 @@ const createPaciente = async (req, res) => {
         }
 
         // Preparar sincronización de contacto y campos directos
-        let finalContactoNombres = contacto_nombres;
-        let finalContactoApellidos = contacto_apellidos;
+        const c0Input = Array.isArray(contactos) && contactos.length > 0 ? contactos[0] : {};
+        const normContactoCreate = normalizarNombreContacto({
+            primer_nombre: contacto_primer_nombre ?? c0Input.primer_nombre,
+            segundo_nombre: contacto_segundo_nombre ?? c0Input.segundo_nombre,
+            primer_apellido: contacto_primer_apellido ?? c0Input.primer_apellido,
+            segundo_apellido: contacto_segundo_apellido ?? c0Input.segundo_apellido,
+            nombres: contacto_nombres ?? c0Input.nombres,
+            apellidos: contacto_apellidos ?? c0Input.apellidos
+        });
+        let finalContactoPrimerNombre = normContactoCreate.primer_nombre;
+        let finalContactoSegundoNombre = normContactoCreate.segundo_nombre;
+        let finalContactoPrimerApellido = normContactoCreate.primer_apellido;
+        let finalContactoSegundoApellido = normContactoCreate.segundo_apellido;
+        let finalContactoNombres = normContactoCreate.nombres;
+        let finalContactoApellidos = normContactoCreate.apellidos;
+        let finalContactoNacionalidad = contacto_nacionalidad;
         let finalContactoParentesco = contacto_parentesco;
         let finalContactoParentescoOtro = contacto_parentesco_otro;
         let finalContactoTipoDoc = contacto_tipo_documento;
+        let finalContactoPrefijoDoc = contacto_prefijo_documento;
         let finalContactoNumDoc = contacto_numero_documento;
         let finalContactoTelPrinc = contacto_telefono_principal;
         let finalContactoTelSec = contacto_telefono_secundario;
@@ -510,9 +654,11 @@ const createPaciente = async (req, res) => {
             const c0 = listaContactos[0];
             if (!finalContactoNombres) finalContactoNombres = c0.nombres;
             if (!finalContactoApellidos) finalContactoApellidos = c0.apellidos;
+            if (!finalContactoNacionalidad) finalContactoNacionalidad = c0.nacionalidad;
             if (!finalContactoParentesco) finalContactoParentesco = c0.parentesco || c0.parentesco_nombre;
             if (!finalContactoParentescoOtro) finalContactoParentescoOtro = c0.parentesco_otro;
             if (!finalContactoTipoDoc) finalContactoTipoDoc = c0.tipo_documento || c0.tipo_documento_nombre;
+            if (!finalContactoPrefijoDoc) finalContactoPrefijoDoc = c0.prefijo_documento;
             if (!finalContactoNumDoc) finalContactoNumDoc = c0.numero_documento;
             if (!finalContactoTelPrinc) finalContactoTelPrinc = c0.telefono_principal;
             if (!finalContactoTelSec) finalContactoTelSec = c0.telefono_secundario;
@@ -521,11 +667,17 @@ const createPaciente = async (req, res) => {
             if (!finalContactoRedSocial) finalContactoRedSocial = c0.red_social;
         } else if (finalContactoNombres && finalContactoApellidos) {
             listaContactos.push({
+                primer_nombre: finalContactoPrimerNombre,
+                segundo_nombre: finalContactoSegundoNombre,
+                primer_apellido: finalContactoPrimerApellido,
+                segundo_apellido: finalContactoSegundoApellido,
                 nombres: finalContactoNombres,
                 apellidos: finalContactoApellidos,
+                nacionalidad: finalContactoNacionalidad,
                 parentesco: finalContactoParentesco || 'Madre',
                 parentesco_otro: finalContactoParentescoOtro,
                 tipo_documento: finalContactoTipoDoc || 'Cédula',
+                prefijo_documento: finalContactoPrefijoDoc || 'V',
                 numero_documento: finalContactoNumDoc,
                 telefono_principal: finalContactoTelPrinc || 'N/A',
                 telefono_secundario: finalContactoTelSec,
@@ -549,12 +701,13 @@ const createPaciente = async (req, res) => {
             finalSexoId = 13;
         }
 
+        const tdCreateLow = String(tipo_documento || '').trim().toLowerCase();
         let finalTipoDocId = tipo_documento_id;
-        if (tipo_documento === 'cedula' || (!tipo_documento && finalTipoDocId === 1)) {
+        if (tdCreateLow === 'cedula' || (!tipo_documento && finalTipoDocId === 1)) {
             finalTipoDocId = 10;
-        } else if (tipo_documento === 'pasaporte' || (!tipo_documento && finalTipoDocId === 2)) {
+        } else if (tdCreateLow === 'pasaporte' || (!tipo_documento && finalTipoDocId === 2)) {
             finalTipoDocId = 11;
-        } else if (tipo_documento === 'no_posee' || (!tipo_documento && finalTipoDocId === 3)) {
+        } else if (tdCreateLow === 'no_posee' || (!tipo_documento && finalTipoDocId === 3)) {
             finalTipoDocId = 12;
         }
 
@@ -576,6 +729,7 @@ const createPaciente = async (req, res) => {
                 numero_historia_clinica,
                 tipo_documento_id,
                 tipo_documento,
+                prefijo_documento,
                 numero_documento,
                 es_cedula_madre,
                 cedula_madre_prefijo,
@@ -627,11 +781,17 @@ const createPaciente = async (req, res) => {
                 etnia_id,
                 etnias,
                 etnia_otro,
+                contacto_primer_nombre,
+                contacto_segundo_nombre,
+                contacto_primer_apellido,
+                contacto_segundo_apellido,
                 contacto_nombres,
                 contacto_apellidos,
+                contacto_nacionalidad,
                 contacto_parentesco,
                 contacto_parentesco_otro,
                 contacto_tipo_documento,
+                contacto_prefijo_documento,
                 contacto_numero_documento,
                 contacto_telefono_principal,
                 contacto_telefono_secundario,
@@ -645,12 +805,13 @@ const createPaciente = async (req, res) => {
                 ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
                 ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
                 ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
-                ?, ?, ?, ?, ?, ?, ?, ?
+                ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
             )`,
             [
                 hcil,
                 finalTipoDocId || null,
                 tipo_documento || null,
+                prefijo_documento || null,
                 numero_documento || null,
                 es_cedula_madre ? 1 : 0,
                 cedula_madre_prefijo || null,
@@ -702,11 +863,17 @@ const createPaciente = async (req, res) => {
                 etnia_id || null,
                 strEtnias,
                 etnia_otro || null,
+                finalContactoPrimerNombre || null,
+                finalContactoSegundoNombre || null,
+                finalContactoPrimerApellido || null,
+                finalContactoSegundoApellido || null,
                 finalContactoNombres || null,
                 finalContactoApellidos || null,
+                finalContactoNacionalidad || null,
                 finalContactoParentesco || null,
                 finalContactoParentescoOtro || null,
                 finalContactoTipoDoc || null,
+                finalContactoPrefijoDoc || null,
                 finalContactoNumDoc || null,
                 finalContactoTelPrinc || null,
                 finalContactoTelSec || null,
@@ -724,17 +891,24 @@ const createPaciente = async (req, res) => {
         // Insertar contactos responsables en tabla secundaria
         if (listaContactos.length > 0) {
             for (const c of listaContactos) {
-                if (c.nombres && c.apellidos) {
+                const cNorm = normalizarNombreContacto(c);
+                if (cNorm.nombres && cNorm.apellidos) {
                     await connection.query(
                         `INSERT INTO paciente_contacto_responsable (
                             paciente_id,
+                            primer_nombre,
+                            segundo_nombre,
+                            primer_apellido,
+                            segundo_apellido,
                             nombres,
                             apellidos,
+                            nacionalidad,
                             parentesco_id,
                             parentesco,
                             parentesco_otro,
                             tipo_documento_id,
                             tipo_documento,
+                            prefijo_documento,
                             numero_documento,
                             telefono_principal,
                             telefono_secundario,
@@ -744,16 +918,22 @@ const createPaciente = async (req, res) => {
                             audit_usu_id,
                             audit_ip,
                             audit_dep_id
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
                         [
                             pacienteId,
-                            c.nombres,
-                            c.apellidos,
+                            cNorm.primer_nombre,
+                            cNorm.segundo_nombre,
+                            cNorm.primer_apellido,
+                            cNorm.segundo_apellido,
+                            cNorm.nombres,
+                            cNorm.apellidos,
+                            c.nacionalidad || null,
                             c.parentesco_id || 1,
                             c.parentesco || c.parentesco_nombre || 'Madre',
                             c.parentesco_otro || null,
                             c.tipo_documento_id || null,
                             c.tipo_documento || c.tipo_documento_nombre || 'Cédula',
+                            c.prefijo_documento || null,
                             c.numero_documento || null,
                             c.telefono_principal || 'N/A',
                             c.telefono_secundario || null,
@@ -847,6 +1027,7 @@ const updatePaciente = async (req, res) => {
         const {
             tipo_documento_id,
             tipo_documento,
+            prefijo_documento,
             numero_documento,
             es_cedula_madre,
             cedula_madre_prefijo,
@@ -900,11 +1081,17 @@ const updatePaciente = async (req, res) => {
             otros_idiomas,
             // Contactos
             contactos = [],
+            contacto_primer_nombre,
+            contacto_segundo_nombre,
+            contacto_primer_apellido,
+            contacto_segundo_apellido,
             contacto_nombres,
             contacto_apellidos,
+            contacto_nacionalidad,
             contacto_parentesco,
             contacto_parentesco_otro,
             contacto_tipo_documento,
+            contacto_prefijo_documento,
             contacto_numero_documento,
             contacto_telefono_principal,
             contacto_telefono_secundario,
@@ -954,11 +1141,26 @@ const updatePaciente = async (req, res) => {
         const strOtrosIdiomas = otros_idiomas !== undefined ? (Array.isArray(otros_idiomas) ? JSON.stringify(otros_idiomas) : otros_idiomas) : undefined;
         const strEtnias = etnias !== undefined ? (Array.isArray(etnias) ? JSON.stringify(etnias) : etnias) : undefined;
 
-        let finalContactoNombres = contacto_nombres;
-        let finalContactoApellidos = contacto_apellidos;
+        const c0Upd = Array.isArray(contactos) && contactos.length > 0 ? contactos[0] : {};
+        const normContactoUpd = normalizarNombreContacto({
+            primer_nombre: contacto_primer_nombre ?? c0Upd.primer_nombre,
+            segundo_nombre: contacto_segundo_nombre ?? c0Upd.segundo_nombre,
+            primer_apellido: contacto_primer_apellido ?? c0Upd.primer_apellido,
+            segundo_apellido: contacto_segundo_apellido ?? c0Upd.segundo_apellido,
+            nombres: contacto_nombres ?? c0Upd.nombres,
+            apellidos: contacto_apellidos ?? c0Upd.apellidos
+        });
+        let finalContactoPrimerNombre = normContactoUpd.primer_nombre;
+        let finalContactoSegundoNombre = normContactoUpd.segundo_nombre;
+        let finalContactoPrimerApellido = normContactoUpd.primer_apellido;
+        let finalContactoSegundoApellido = normContactoUpd.segundo_apellido;
+        let finalContactoNombres = normContactoUpd.nombres;
+        let finalContactoApellidos = normContactoUpd.apellidos;
+        let finalContactoNacionalidad = contacto_nacionalidad;
         let finalContactoParentesco = contacto_parentesco;
         let finalContactoParentescoOtro = contacto_parentesco_otro;
         let finalContactoTipoDoc = contacto_tipo_documento;
+        let finalContactoPrefijoDoc = contacto_prefijo_documento;
         let finalContactoNumDoc = contacto_numero_documento;
         let finalContactoTelPrinc = contacto_telefono_principal;
         let finalContactoTelSec = contacto_telefono_secundario;
@@ -971,9 +1173,11 @@ const updatePaciente = async (req, res) => {
             const c0 = listaContactos[0];
             if (!finalContactoNombres) finalContactoNombres = c0.nombres;
             if (!finalContactoApellidos) finalContactoApellidos = c0.apellidos;
+            if (!finalContactoNacionalidad) finalContactoNacionalidad = c0.nacionalidad;
             if (!finalContactoParentesco) finalContactoParentesco = c0.parentesco || c0.parentesco_nombre;
             if (!finalContactoParentescoOtro) finalContactoParentescoOtro = c0.parentesco_otro;
             if (!finalContactoTipoDoc) finalContactoTipoDoc = c0.tipo_documento || c0.tipo_documento_nombre;
+            if (!finalContactoPrefijoDoc) finalContactoPrefijoDoc = c0.prefijo_documento;
             if (!finalContactoNumDoc) finalContactoNumDoc = c0.numero_documento;
             if (!finalContactoTelPrinc) finalContactoTelPrinc = c0.telefono_principal;
             if (!finalContactoTelSec) finalContactoTelSec = c0.telefono_secundario;
@@ -992,12 +1196,13 @@ const updatePaciente = async (req, res) => {
             finalSexoId = 13;
         }
 
+        const tdUpdLow = String(tipo_documento || '').trim().toLowerCase();
         let finalTipoDocId = tipo_documento_id;
-        if (tipo_documento === 'cedula' || (!tipo_documento && finalTipoDocId === 1)) {
+        if (tdUpdLow === 'cedula' || (!tipo_documento && finalTipoDocId === 1)) {
             finalTipoDocId = 10;
-        } else if (tipo_documento === 'pasaporte' || (!tipo_documento && finalTipoDocId === 2)) {
+        } else if (tdUpdLow === 'pasaporte' || (!tipo_documento && finalTipoDocId === 2)) {
             finalTipoDocId = 11;
-        } else if (tipo_documento === 'no_posee' || (!tipo_documento && finalTipoDocId === 3)) {
+        } else if (tdUpdLow === 'no_posee' || (!tipo_documento && finalTipoDocId === 3)) {
             finalTipoDocId = 12;
         }
 
@@ -1029,6 +1234,7 @@ const updatePaciente = async (req, res) => {
             `UPDATE paciente SET
                 tipo_documento_id = COALESCE(?, tipo_documento_id),
                 tipo_documento = COALESCE(?, tipo_documento),
+                prefijo_documento = COALESCE(?, prefijo_documento),
                 numero_documento = COALESCE(?, numero_documento),
                 es_cedula_madre = COALESCE(?, es_cedula_madre),
                 cedula_madre_prefijo = COALESCE(?, cedula_madre_prefijo),
@@ -1080,11 +1286,17 @@ const updatePaciente = async (req, res) => {
                 etnia_id = COALESCE(?, etnia_id),
                 etnias = COALESCE(?, etnias),
                 etnia_otro = COALESCE(?, etnia_otro),
+                contacto_primer_nombre = COALESCE(?, contacto_primer_nombre),
+                contacto_segundo_nombre = CASE WHEN ? = 1 THEN ? ELSE contacto_segundo_nombre END,
+                contacto_primer_apellido = COALESCE(?, contacto_primer_apellido),
+                contacto_segundo_apellido = CASE WHEN ? = 1 THEN ? ELSE contacto_segundo_apellido END,
                 contacto_nombres = COALESCE(?, contacto_nombres),
                 contacto_apellidos = COALESCE(?, contacto_apellidos),
+                contacto_nacionalidad = COALESCE(?, contacto_nacionalidad),
                 contacto_parentesco = COALESCE(?, contacto_parentesco),
                 contacto_parentesco_otro = COALESCE(?, contacto_parentesco_otro),
                 contacto_tipo_documento = COALESCE(?, contacto_tipo_documento),
+                contacto_prefijo_documento = COALESCE(?, contacto_prefijo_documento),
                 contacto_numero_documento = COALESCE(?, contacto_numero_documento),
                 contacto_telefono_principal = COALESCE(?, contacto_telefono_principal),
                 contacto_telefono_secundario = COALESCE(?, contacto_telefono_secundario),
@@ -1098,6 +1310,7 @@ const updatePaciente = async (req, res) => {
             [
                 finalTipoDocId !== undefined ? finalTipoDocId : null,
                 tipo_documento !== undefined ? tipo_documento : null,
+                prefijo_documento !== undefined ? prefijo_documento : null,
                 numero_documento !== undefined ? numero_documento : null,
                 es_cedula_madre !== undefined ? (es_cedula_madre ? 1 : 0) : null,
                 cedula_madre_prefijo !== undefined ? cedula_madre_prefijo : null,
@@ -1157,13 +1370,21 @@ const updatePaciente = async (req, res) => {
                 idioma_interprete !== undefined ? idioma_interprete : null,
                 idioma_interprete_otro !== undefined ? idioma_interprete_otro : null,
                 etnia_id !== undefined ? etnia_id : null,
-                strEtnias !== undefined ? strEtnias : null,
+                etnias !== undefined ? strEtnias : null,
                 etnia_otro !== undefined ? etnia_otro : null,
+                finalContactoPrimerNombre !== undefined ? finalContactoPrimerNombre : null,
+                (contacto_primer_nombre !== undefined || c0Upd.primer_nombre !== undefined) ? 1 : 0,
+                finalContactoSegundoNombre !== undefined ? finalContactoSegundoNombre : null,
+                finalContactoPrimerApellido !== undefined ? finalContactoPrimerApellido : null,
+                (contacto_primer_apellido !== undefined || c0Upd.primer_apellido !== undefined) ? 1 : 0,
+                finalContactoSegundoApellido !== undefined ? finalContactoSegundoApellido : null,
                 finalContactoNombres !== undefined ? finalContactoNombres : null,
                 finalContactoApellidos !== undefined ? finalContactoApellidos : null,
+                finalContactoNacionalidad !== undefined ? finalContactoNacionalidad : null,
                 finalContactoParentesco !== undefined ? finalContactoParentesco : null,
                 finalContactoParentescoOtro !== undefined ? finalContactoParentescoOtro : null,
                 finalContactoTipoDoc !== undefined ? finalContactoTipoDoc : null,
+                finalContactoPrefijoDoc !== undefined ? finalContactoPrefijoDoc : null,
                 finalContactoNumDoc !== undefined ? finalContactoNumDoc : null,
                 finalContactoTelPrinc !== undefined ? finalContactoTelPrinc : null,
                 finalContactoTelSec !== undefined ? finalContactoTelSec : null,
@@ -1185,11 +1406,17 @@ const updatePaciente = async (req, res) => {
             );
 
             const cData = listaContactos[0] || {
+                primer_nombre: finalContactoPrimerNombre,
+                segundo_nombre: finalContactoSegundoNombre,
+                primer_apellido: finalContactoPrimerApellido,
+                segundo_apellido: finalContactoSegundoApellido,
                 nombres: finalContactoNombres,
                 apellidos: finalContactoApellidos,
+                nacionalidad: finalContactoNacionalidad,
                 parentesco: finalContactoParentesco || 'Madre',
                 parentesco_otro: finalContactoParentescoOtro,
                 tipo_documento: finalContactoTipoDoc || 'Cédula',
+                prefijo_documento: finalContactoPrefijoDoc || 'V',
                 numero_documento: finalContactoNumDoc,
                 telefono_principal: finalContactoTelPrinc || 'N/A',
                 telefono_secundario: finalContactoTelSec,
@@ -1197,15 +1424,23 @@ const updatePaciente = async (req, res) => {
                 correo_electronico: finalContactoEmail,
                 red_social: finalContactoRedSocial
             };
+            const cDataNorm = normalizarNombreContacto(cData);
+            const hasExplicitSplitC0 = cData.primer_nombre !== undefined || contacto_primer_nombre !== undefined;
 
             if (contExistentes.length > 0) {
                 await connection.query(
                     `UPDATE paciente_contacto_responsable SET
+                        primer_nombre = COALESCE(?, primer_nombre),
+                        segundo_nombre = CASE WHEN ? = 1 THEN ? ELSE segundo_nombre END,
+                        primer_apellido = COALESCE(?, primer_apellido),
+                        segundo_apellido = CASE WHEN ? = 1 THEN ? ELSE segundo_apellido END,
                         nombres = COALESCE(?, nombres),
                         apellidos = COALESCE(?, apellidos),
+                        nacionalidad = COALESCE(?, nacionalidad),
                         parentesco = COALESCE(?, parentesco),
                         parentesco_otro = COALESCE(?, parentesco_otro),
                         tipo_documento = COALESCE(?, tipo_documento),
+                        prefijo_documento = COALESCE(?, prefijo_documento),
                         numero_documento = COALESCE(?, numero_documento),
                         telefono_principal = COALESCE(?, telefono_principal),
                         telefono_secundario = COALESCE(?, telefono_secundario),
@@ -1217,11 +1452,19 @@ const updatePaciente = async (req, res) => {
                         audit_dep_id = ?
                     WHERE id = ?`,
                     [
-                        cData.nombres || null,
-                        cData.apellidos || null,
+                        cDataNorm.primer_nombre || null,
+                        hasExplicitSplitC0 ? 1 : 0,
+                        cDataNorm.segundo_nombre || null,
+                        cDataNorm.primer_apellido || null,
+                        (cData.primer_apellido !== undefined || contacto_primer_apellido !== undefined) ? 1 : 0,
+                        cDataNorm.segundo_apellido || null,
+                        cDataNorm.nombres || null,
+                        cDataNorm.apellidos || null,
+                        cData.nacionalidad || null,
                         cData.parentesco || cData.parentesco_nombre || null,
                         cData.parentesco_otro || null,
                         cData.tipo_documento || cData.tipo_documento_nombre || null,
+                        cData.prefijo_documento || null,
                         cData.numero_documento || null,
                         cData.telefono_principal || null,
                         cData.telefono_secundario || null,
@@ -1234,17 +1477,23 @@ const updatePaciente = async (req, res) => {
                         contExistentes[0].id
                     ]
                 );
-            } else if (cData.nombres && cData.apellidos) {
+            } else if (cDataNorm.nombres && cDataNorm.apellidos) {
                 await connection.query(
                     `INSERT INTO paciente_contacto_responsable (
                         paciente_id,
+                        primer_nombre,
+                        segundo_nombre,
+                        primer_apellido,
+                        segundo_apellido,
                         nombres,
                         apellidos,
+                        nacionalidad,
                         parentesco_id,
                         parentesco,
                         parentesco_otro,
                         tipo_documento_id,
                         tipo_documento,
+                        prefijo_documento,
                         numero_documento,
                         telefono_principal,
                         telefono_secundario,
@@ -1254,15 +1503,21 @@ const updatePaciente = async (req, res) => {
                         audit_usu_id,
                         audit_ip,
                         audit_dep_id
-                    ) VALUES (?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
                     [
                         id,
-                        cData.nombres,
-                        cData.apellidos,
+                        cDataNorm.primer_nombre,
+                        cDataNorm.segundo_nombre,
+                        cDataNorm.primer_apellido,
+                        cDataNorm.segundo_apellido,
+                        cDataNorm.nombres,
+                        cDataNorm.apellidos,
+                        cData.nacionalidad || null,
                         cData.parentesco || cData.parentesco_nombre || 'Madre',
                         cData.parentesco_otro || null,
                         cData.tipo_documento_id || null,
                         cData.tipo_documento || cData.tipo_documento_nombre || 'Cédula',
+                        cData.prefijo_documento || null,
                         cData.numero_documento || null,
                         cData.telefono_principal || 'N/A',
                         cData.telefono_secundario || null,
@@ -1320,6 +1575,10 @@ const addContacto = async (req, res) => {
         const { id } = req.params;
         const audit = req.audit || { audit_usu_id: '1', audit_ip: '127.0.0.1', audit_dep_id: '1' };
         const {
+            primer_nombre,
+            segundo_nombre,
+            primer_apellido,
+            segundo_apellido,
             nombres,
             apellidos,
             parentesco_id,
@@ -1333,16 +1592,22 @@ const addContacto = async (req, res) => {
             red_social
         } = req.body;
 
-        if (!nombres || !apellidos || !telefono_principal) {
+        const normAdd = normalizarNombreContacto({ primer_nombre, segundo_nombre, primer_apellido, segundo_apellido, nombres, apellidos });
+
+        if (!normAdd.nombres || !normAdd.apellidos || !telefono_principal) {
             return res.status(400).json({ 
                 status: 'error', 
-                message: 'Nombres, apellidos y teléfono principal son obligatorios' 
+                message: 'Primer nombre, primer apellido y teléfono principal son obligatorios' 
             });
         }
 
         const [result] = await db.query(
             `INSERT INTO paciente_contacto_responsable (
                 paciente_id,
+                primer_nombre,
+                segundo_nombre,
+                primer_apellido,
+                segundo_apellido,
                 nombres,
                 apellidos,
                 parentesco_id,
@@ -1357,11 +1622,15 @@ const addContacto = async (req, res) => {
                 audit_usu_id,
                 audit_ip,
                 audit_dep_id
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
             [
                 id,
-                nombres,
-                apellidos,
+                normAdd.primer_nombre,
+                normAdd.segundo_nombre,
+                normAdd.primer_apellido,
+                normAdd.segundo_apellido,
+                normAdd.nombres,
+                normAdd.apellidos,
                 parentesco_id || 1,
                 parentesco_otro || null,
                 tipo_documento_id || null,

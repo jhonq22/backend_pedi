@@ -7,6 +7,7 @@ const verificarToken = require('../middlewares/authMiddleware');
 router.post('/login', userController.login);
 
 // Rutas Protegidas (CRUD Usuarios)
+router.get('/me', verificarToken, userController.getUsuarioActual);
 router.get('/', verificarToken, userController.getUsers);
 router.post('/register', verificarToken, userController.createUser);
 router.put('/:id', verificarToken, userController.updateUser);

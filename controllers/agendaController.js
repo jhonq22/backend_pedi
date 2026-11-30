@@ -243,11 +243,14 @@ const createCita = async (req, res) => {
                 });
             }
 
-            // Generación de número de historia clínica HCIL
+            // Generación de número de historia clínica HCIL (sin anteponer la letra V)
             if (pCedMadreNum && pNumHijo) {
-                numeroHistoria = `${pCedMadrePref}${String(pCedMadreNum).trim().replace(/\D/g, '')}${pNumHijo}R`;
+                const prefSinV = pCedMadrePref && String(pCedMadrePref).trim().toUpperCase() !== 'V'
+                    ? String(pCedMadrePref).trim().toUpperCase()
+                    : '';
+                numeroHistoria = `${prefSinV}${String(pCedMadreNum).trim().replace(/\D/g, '')}${pNumHijo}R`;
             } else {
-                numeroHistoria = `HC-PED-${Date.now().toString().slice(-6)}`;
+                numeroHistoria = `${Date.now().toString().slice(-8)}`;
             }
 
             const [pResult] = await connection.query(

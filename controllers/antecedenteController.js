@@ -74,6 +74,54 @@ const parseJsonSafe = (val) => {
     return [];
 };
 
+const ESTUDIO_RESULTADO_REGEX = /^[a-zA-Z0-9áéíóúÁÉÍÓÚñÑüÜ\s.,;:()/\-+%°'"¿?¡!]*$/;
+
+const cleanEstudiosCvResultados = (val) => {
+    if (!val) return null;
+    let obj = val;
+    if (typeof val === 'string') {
+        try {
+            obj = JSON.parse(val);
+        } catch (e) {
+            return null;
+        }
+    }
+    if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return null;
+    const cleaned = {};
+    for (const [key, rawText] of Object.entries(obj)) {
+        const k = String(key || '').trim();
+        if (!k) continue;
+        const text = String(rawText ?? '').trim();
+        if (!text) continue;
+        if (text.length > 500) {
+            const err = new Error(`El resultado de "${k}" no puede superar los 500 caracteres.`);
+            err.statusCode = 400;
+            throw err;
+        }
+        if (!ESTUDIO_RESULTADO_REGEX.test(text)) {
+            const err = new Error(`El resultado de "${k}" solo permite caracteres alfanuméricos y signos básicos de puntuación.`);
+            err.statusCode = 400;
+            throw err;
+        }
+        cleaned[k] = text;
+    }
+    return Object.keys(cleaned).length > 0 ? JSON.stringify(cleaned) : null;
+};
+
+const parseJsonObjectSafe = (val) => {
+    if (!val) return {};
+    if (typeof val === 'object' && !Array.isArray(val)) return val;
+    if (typeof val === 'string') {
+        try {
+            const parsed = JSON.parse(val);
+            return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+        } catch (e) {
+            return {};
+        }
+    }
+    return {};
+};
+
 /**
  * Obtener antecedentes completos asociados a una solicitud clínica (registro maestro + 5 repetidores)
  */
@@ -99,6 +147,7 @@ const getAntecedentesPorPaciente = async (req, res) => {
             antecedente.presentacion_cc = parseJsonSafe(antecedente.presentacion_cc_json);
             antecedente.intervenciones_cc = parseJsonSafe(antecedente.intervenciones_cc_json);
             antecedente.estudios_cv_anormales = parseJsonSafe(antecedente.estudios_cv_anormales_json);
+            antecedente.estudios_cv_resultados = parseJsonObjectSafe(antecedente.estudios_cv_resultados_json);
             antecedente.fiebre_reumatica_manifestaciones = parseJsonSafe(antecedente.fiebre_reumatica_manifestaciones_json);
             antecedente.fiebre_reumatica_medicamentos = parseJsonSafe(antecedente.fiebre_reumatica_medicamentos_json);
             antecedente.fiebre_reumatica_cirugia = parseJsonSafe(antecedente.fiebre_reumatica_cirugia_json);
@@ -227,6 +276,7 @@ const saveAntecedentes = async (req, res) => {
         const presentacion_cc_json = cleanJson(b.presentacion_cc || b.chd_presenting_findings);
         const intervenciones_cc_json = cleanJson(b.intervenciones_cc || b.chd_prior_interventions);
         const estudios_cv_anormales_json = cleanJson(b.estudios_cv_anormales || b.abnormal_cardiac_studies);
+        const estudios_cv_resultados_json = cleanEstudiosCvResultados(b.estudios_cv_resultados || b.estudios_cv_resultados_json);
         const fiebre_reumatica_manifestaciones_json = cleanJson(b.fiebre_reumatica_manifestaciones || b.rheumatic_fever_manifestations);
         const fiebre_reumatica_medicamentos_json = cleanJson(b.fiebre_reumatica_medicamentos || b.rheumatic_fever_medications);
         const fiebre_reumatica_cirugia_json = cleanJson(b.fiebre_reumatica_cirugia || b.rheumatic_fever_surgery);
@@ -282,6 +332,7 @@ const saveAntecedentes = async (req, res) => {
                     presentacion_cc_json = ?,
                     intervenciones_cc_json = ?,
                     estudios_cv_anormales_json = ?,
+                    estudios_cv_resultados_json = ?,
                     fiebre_reumatica_manifestaciones_json = ?,
                     fiebre_reumatica_medicamentos_json = ?,
                     fiebre_reumatica_cirugia_json = ?,
@@ -332,6 +383,7 @@ const saveAntecedentes = async (req, res) => {
                     presentacion_cc_json,
                     intervenciones_cc_json,
                     estudios_cv_anormales_json,
+                    estudios_cv_resultados_json,
                     fiebre_reumatica_manifestaciones_json,
                     fiebre_reumatica_medicamentos_json,
                     fiebre_reumatica_cirugia_json,
@@ -387,6 +439,7 @@ const saveAntecedentes = async (req, res) => {
                     presentacion_cc_json,
                     intervenciones_cc_json,
                     estudios_cv_anormales_json,
+                    estudios_cv_resultados_json,
                     fiebre_reumatica_manifestaciones_json,
                     fiebre_reumatica_medicamentos_json,
                     fiebre_reumatica_cirugia_json,
@@ -395,7 +448,7 @@ const saveAntecedentes = async (req, res) => {
                     audit_usu_id,
                     audit_ip,
                     audit_dep_id
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
                 [
                     targetPacienteId,
                     targetSolicitudId,
@@ -438,6 +491,7 @@ const saveAntecedentes = async (req, res) => {
                     presentacion_cc_json,
                     intervenciones_cc_json,
                     estudios_cv_anormales_json,
+                    estudios_cv_resultados_json,
                     fiebre_reumatica_manifestaciones_json,
                     fiebre_reumatica_medicamentos_json,
                     fiebre_reumatica_cirugia_json,
@@ -654,7 +708,8 @@ const saveAntecedentes = async (req, res) => {
     } catch (error) {
         await connection.rollback();
         console.error('Error al guardar antecedentes:', error);
-        res.status(500).json({ status: 'error', message: 'Error interno al guardar antecedentes', error: error.message });
+        const status = error.statusCode || 500;
+        res.status(status).json({ status: 'error', message: error.statusCode ? error.message : 'Error interno al guardar antecedentes', error: error.message });
     } finally {
         connection.release();
     }

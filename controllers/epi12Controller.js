@@ -475,11 +475,407 @@ const getCatalogos = async (req, res) => {
   }
 };
 
+/**
+ * Consulta diaria para el formato tabular EPI 12 (Slides 10-11):
+ * Lista pacientes de la consulta diaria (registro_solicitud + paciente) con sus datos demográficos precargados
+ * y LEFT JOIN al último registro EPI 12 asociado a cada solicitud para edición inline de las columnas faltantes.
+ */
+const getConsultaDiaria = async (req, res) => {
+  try {
+    const {
+      q,
+      fecha_inicio,
+      fecha_fin,
+      fecha_desde,
+      fecha_hasta,
+      semana,
+      anio,
+      tipo_caso,
+      limit = 200,
+      offset = 0
+    } = req.query;
+
+    const whereClauses = ['p.estatus = 1'];
+    const whereParams = [];
+
+    const fInicio = toDateOnly(fecha_inicio || fecha_desde);
+    const fFin = toDateOnly(fecha_fin || fecha_hasta);
+
+    if (fInicio) {
+      whereClauses.push('DATE(COALESCE(e.fecha_atencion, rs.fecha_cita, rs.fecha_solicitud, p.fecha_creacion)) >= ?');
+      whereParams.push(fInicio);
+    }
+    if (fFin) {
+      whereClauses.push('DATE(COALESCE(e.fecha_atencion, rs.fecha_cita, rs.fecha_solicitud, p.fecha_creacion)) <= ?');
+      whereParams.push(fFin);
+    }
+
+    if (semana !== undefined && semana !== null && String(semana).trim() !== '') {
+      whereClauses.push('COALESCE(e.semana_epidemiologica, WEEK(COALESCE(e.fecha_atencion, rs.fecha_cita, rs.fecha_solicitud, CURDATE()), 3)) = ?');
+      whereParams.push(Number(semana));
+    }
+
+    if (anio !== undefined && anio !== null && String(anio).trim() !== '') {
+      whereClauses.push('COALESCE(e.anio_epidemiologico, YEAR(COALESCE(e.fecha_atencion, rs.fecha_cita, rs.fecha_solicitud, CURDATE()))) = ?');
+      whereParams.push(Number(anio));
+    }
+
+    if (tipo_caso) {
+      whereClauses.push('UPPER(COALESCE(e.tipo_caso, "")) = ?');
+      whereParams.push(String(tipo_caso).trim().toUpperCase());
+    }
+
+    if (q) {
+      const term = `%${String(q).trim()}%`;
+      whereClauses.push(`(
+        p.numero_historia_clinica LIKE ? OR
+        p.numero_documento LIKE ? OR
+        p.cedula_madre_numero LIKE ? OR
+        p.primer_nombre LIKE ? OR
+        p.primer_apellido LIKE ? OR
+        CONCAT_WS(' ', p.primer_nombre, p.segundo_nombre, p.primer_apellido, p.segundo_apellido) LIKE ? OR
+        p.estado_residencia LIKE ? OR
+        COALESCE(e.diagnostico_codigo, '') LIKE ? OR
+        COALESCE(e.diagnostico_descripcion, rs.diagnostico_motivo, rs.dx_cardiologico_texto, '') LIKE ?
+      )`);
+      whereParams.push(term, term, term, term, term, term, term, term, term);
+    }
+
+    const whereSql = whereClauses.join(' AND ');
+
+    const querySql = `
+      SELECT
+        rs.id AS registro_solicitud_id,
+        p.id AS paciente_id,
+        e.id AS epi12_id,
+        e.id AS id,
+        DATE_FORMAT(COALESCE(e.fecha_atencion, rs.fecha_cita, rs.fecha_solicitud, p.fecha_creacion), '%Y-%m-%d') AS fecha_atencion,
+        DATE_FORMAT(COALESCE(e.fecha_notificacion, e.fecha_atencion, rs.fecha_cita, rs.fecha_solicitud, CURDATE()), '%Y-%m-%d') AS fecha_notificacion,
+        e.semana_epidemiologica,
+        e.anio_epidemiologico,
+        e.grupo_etario,
+        COALESCE(e.centro_salud_id, rs.centro_salud_id) AS centro_salud_id,
+        COALESCE(NULLIF(e.establecimiento_salud, ''), cs_epi.descripcion, cs_sol.descripcion, rs.centro_origen_nombre) AS establecimiento_salud,
+        e.diagnostico_codigo,
+        COALESCE(NULLIF(e.diagnostico_descripcion, ''), NULLIF(td_mot.nombre, ''), NULLIF(rs.diagnostico_motivo, ''), NULLIF(rs.dx_cardiologico_texto, '')) AS diagnostico_descripcion,
+        COALESCE(NULLIF(e.tipo_caso, ''), 'SOSPECHOSO') AS tipo_caso,
+        e.condicion_egreso,
+        e.observaciones,
+        CASE WHEN e.id IS NOT NULL THEN 1 ELSE 0 END AS tiene_epi12,
+        p.numero_historia_clinica,
+        p.tipo_documento,
+        p.prefijo_documento,
+        p.numero_documento,
+        p.es_cedula_madre,
+        p.cedula_madre_prefijo,
+        p.cedula_madre_numero,
+        p.numero_hijo,
+        p.primer_nombre,
+        p.segundo_nombre,
+        p.primer_apellido,
+        p.segundo_apellido,
+        CONCAT_WS(' ', p.primer_nombre, p.segundo_nombre, p.primer_apellido, p.segundo_apellido) AS paciente_nombre_completo,
+        DATE_FORMAT(p.fecha_nacimiento, '%Y-%m-%d') AS fecha_nacimiento,
+        p.edad_informada,
+        p.unidad_edad_informada,
+        COALESCE(NULLIF(p.sexo, ''), s.nombre) AS sexo,
+        p.estado_residencia,
+        COALESCE(
+          NULLIF(p.contacto_telefono_principal, ''),
+          (SELECT c.telefono_principal FROM paciente_contacto_responsable c WHERE c.paciente_id = p.id AND c.estatus = 1 ORDER BY c.id ASC LIMIT 1)
+        ) AS contacto_telefono_principal
+      FROM registro_solicitud rs
+      INNER JOIN paciente p ON rs.paciente_id = p.id
+      LEFT JOIN (
+        SELECT e1.*
+        FROM epi_12_registro e1
+        INNER JOIN (
+          SELECT registro_solicitud_id, MAX(id) AS max_id
+          FROM epi_12_registro
+          WHERE estatus = 1 AND registro_solicitud_id IS NOT NULL
+          GROUP BY registro_solicitud_id
+        ) latest ON e1.id = latest.max_id
+      ) e ON e.registro_solicitud_id = rs.id
+      LEFT JOIN lista_tipo_general s ON p.sexo_id = s.id AND s.tipo = 'sexo'
+      LEFT JOIN lista_centro_salud cs_sol ON rs.centro_salud_id = cs_sol.id
+      LEFT JOIN lista_centro_salud cs_epi ON e.centro_salud_id = cs_epi.id
+      LEFT JOIN lista_tipo_general td_mot ON rs.diagnostico_motivo_id = td_mot.id
+      WHERE ${whereSql}
+      ORDER BY COALESCE(e.fecha_atencion, rs.fecha_cita, rs.fecha_solicitud, p.fecha_creacion) DESC, rs.id DESC
+      LIMIT ? OFFSET ?
+    `;
+
+    const [rows] = await db.query(querySql, [...whereParams, Number(limit), Number(offset)]);
+
+    const [totalRows] = await db.query(
+      `SELECT COUNT(*) AS total
+       FROM registro_solicitud rs
+       INNER JOIN paciente p ON rs.paciente_id = p.id
+       LEFT JOIN (
+         SELECT e1.*
+         FROM epi_12_registro e1
+         INNER JOIN (
+           SELECT registro_solicitud_id, MAX(id) AS max_id
+           FROM epi_12_registro
+           WHERE estatus = 1 AND registro_solicitud_id IS NOT NULL
+           GROUP BY registro_solicitud_id
+         ) latest ON e1.id = latest.max_id
+       ) e ON e.registro_solicitud_id = rs.id
+       WHERE ${whereSql}`,
+      whereParams
+    );
+
+    const enriched = rows.map((r) => {
+      const fechaAt = r.fecha_atencion || toDateOnly(new Date());
+      const epiCalc = calcularSemanaEpidemiologica(fechaAt);
+      const grupoEtario = r.grupo_etario || calcularGrupoEtario(r.fecha_nacimiento, r.edad_informada, r.unidad_edad_informada);
+      return {
+        ...r,
+        fecha_atencion: fechaAt,
+        semana_epidemiologica: r.semana_epidemiologica || epiCalc.semana,
+        anio_epidemiologico: r.anio_epidemiologico || epiCalc.anio,
+        grupo_etario: grupoEtario,
+        diagnostico_codigo: r.diagnostico_codigo || '',
+        diagnostico_descripcion: r.diagnostico_descripcion ? String(r.diagnostico_descripcion).toUpperCase() : '',
+        tipo_caso: r.tipo_caso ? String(r.tipo_caso).toUpperCase() : 'SOSPECHOSO',
+        condicion_egreso: r.condicion_egreso ? String(r.condicion_egreso).toUpperCase() : '',
+        observaciones: r.observaciones ? String(r.observaciones).toUpperCase() : ''
+      };
+    });
+
+    return res.json({
+      status: 'success',
+      total: totalRows[0]?.total || 0,
+      limit: Number(limit),
+      offset: Number(offset),
+      data: enriched
+    });
+  } catch (error) {
+    console.error('Error al consultar tabla diaria EPI 12:', error);
+    return res.status(500).json({ status: 'error', message: 'Error interno al consultar tabla diaria EPI 12', error: error.message });
+  }
+};
+
+/**
+ * Helper transaccional para guardar o actualizar un registro EPI 12 desde la tabla inline
+ */
+const upsertEpi12Interno = async (connection, item, audit) => {
+  const {
+    id,
+    epi12_id,
+    paciente_id,
+    registro_solicitud_id = null,
+    semana_epidemiologica,
+    anio_epidemiologico,
+    fecha_atencion,
+    fecha_notificacion = null,
+    establecimiento_salud = null,
+    centro_salud_id = null,
+    grupo_etario = null,
+    diagnostico_codigo = null,
+    diagnostico_descripcion,
+    tipo_caso = 'SOSPECHOSO',
+    condicion_egreso = null,
+    observaciones = null
+  } = item || {};
+
+  if (!paciente_id || !diagnostico_descripcion || !String(diagnostico_descripcion).trim()) {
+    const err = new Error('Paciente y diagnóstico EPI 12 son obligatorios.');
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const [pacRows] = await connection.query(
+    'SELECT id, fecha_nacimiento, edad_informada, unidad_edad_informada FROM paciente WHERE id = ? AND estatus = 1',
+    [Number(paciente_id)]
+  );
+  if (pacRows.length === 0) {
+    const err = new Error('El paciente seleccionado no existe.');
+    err.statusCode = 404;
+    throw err;
+  }
+  const pac = pacRows[0];
+
+  const fechaAtencionVal = toDateOnly(fecha_atencion) || toDateOnly(new Date());
+  const fechaNotifVal = toDateOnly(fecha_notificacion) || fechaAtencionVal;
+  const epiCalc = calcularSemanaEpidemiologica(fechaAtencionVal);
+
+  const semanaVal = Number(semana_epidemiologica) > 0 ? Number(semana_epidemiologica) : epiCalc.semana;
+  const anioVal = Number(anio_epidemiologico) > 1900 ? Number(anio_epidemiologico) : epiCalc.anio;
+  const grupoEtarioVal = toUpperOrNull(grupo_etario) || calcularGrupoEtario(pac.fecha_nacimiento, pac.edad_informada, pac.unidad_edad_informada);
+
+  let centroIdVal = centro_salud_id ? Number(centro_salud_id) : null;
+  let estSaludVal = toUpperOrNull(establecimiento_salud);
+  if (centroIdVal && !estSaludVal) {
+    const [csRows] = await connection.query('SELECT descripcion FROM lista_centro_salud WHERE id = ?', [centroIdVal]);
+    if (csRows.length > 0) estSaludVal = toUpperOrNull(csRows[0].descripcion);
+  }
+
+  let solIdVal = registro_solicitud_id ? Number(registro_solicitud_id) : null;
+  if (!solIdVal) {
+    const [solRows] = await connection.query(
+      'SELECT id FROM registro_solicitud WHERE paciente_id = ? ORDER BY id DESC LIMIT 1',
+      [Number(paciente_id)]
+    );
+    if (solRows.length > 0) solIdVal = solRows[0].id;
+  }
+
+  let targetId = Number(epi12_id || id) || null;
+  if (!targetId && solIdVal) {
+    const [exRows] = await connection.query(
+      'SELECT id FROM epi_12_registro WHERE registro_solicitud_id = ? AND estatus = 1 ORDER BY id DESC LIMIT 1',
+      [solIdVal]
+    );
+    if (exRows.length > 0) targetId = exRows[0].id;
+  }
+
+  if (targetId) {
+    await connection.query(
+      `UPDATE epi_12_registro
+       SET paciente_id = ?,
+           registro_solicitud_id = ?,
+           semana_epidemiologica = ?,
+           anio_epidemiologico = ?,
+           fecha_atencion = ?,
+           fecha_notificacion = ?,
+           establecimiento_salud = COALESCE(?, establecimiento_salud),
+           centro_salud_id = COALESCE(?, centro_salud_id),
+           grupo_etario = ?,
+           diagnostico_codigo = ?,
+           diagnostico_descripcion = ?,
+           tipo_caso = ?,
+           condicion_egreso = ?,
+           observaciones = ?,
+           audit_usu_id = ?,
+           audit_ip = ?,
+           audit_dep_id = ?
+       WHERE id = ? AND estatus = 1`,
+      [
+        Number(paciente_id),
+        solIdVal,
+        semanaVal,
+        anioVal,
+        fechaAtencionVal,
+        fechaNotifVal,
+        estSaludVal,
+        centroIdVal,
+        grupoEtarioVal,
+        toUpperOrNull(diagnostico_codigo),
+        toUpperOrNull(diagnostico_descripcion),
+        toUpperOrNull(tipo_caso) || 'SOSPECHOSO',
+        toUpperOrNull(condicion_egreso),
+        toUpperOrNull(observaciones),
+        audit.auditUsuId,
+        audit.auditIp,
+        audit.auditDepId,
+        targetId
+      ]
+    );
+  } else {
+    const [ins] = await connection.query(
+      `INSERT INTO epi_12_registro (
+        paciente_id, registro_solicitud_id, semana_epidemiologica, anio_epidemiologico,
+        fecha_atencion, fecha_notificacion, establecimiento_salud, centro_salud_id,
+        grupo_etario, diagnostico_codigo, diagnostico_descripcion, tipo_caso,
+        condicion_egreso, observaciones, usuario_registro_id, estatus,
+        audit_usu_id, audit_ip, audit_dep_id
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)`,
+      [
+        Number(paciente_id),
+        solIdVal,
+        semanaVal,
+        anioVal,
+        fechaAtencionVal,
+        fechaNotifVal,
+        estSaludVal,
+        centroIdVal,
+        grupoEtarioVal,
+        toUpperOrNull(diagnostico_codigo),
+        toUpperOrNull(diagnostico_descripcion),
+        toUpperOrNull(tipo_caso) || 'SOSPECHOSO',
+        toUpperOrNull(condicion_egreso),
+        toUpperOrNull(observaciones),
+        audit.auditUsuId,
+        audit.auditUsuId,
+        audit.auditIp,
+        audit.auditDepId
+      ]
+    );
+    targetId = ins.insertId;
+  }
+
+  const [saved] = await connection.query(`${baseSelect} WHERE e.id = ?`, [targetId]);
+  return saved[0];
+};
+
+const upsertRegistro = async (req, res) => {
+  const connection = await db.getConnection();
+  try {
+    await connection.beginTransaction();
+    const audit = {
+      auditUsuId: Number(req.usuario?.id) || Number(req.audit?.audit_usu_id) || 1,
+      auditIp: req.audit?.audit_ip || '127.0.0.1',
+      auditDepId: Number(req.audit?.audit_dep_id) || 1
+    };
+    const saved = await upsertEpi12Interno(connection, req.body, audit);
+    await connection.commit();
+    return res.json({
+      status: 'success',
+      message: 'Registro EPI 12 guardado correctamente.',
+      data: saved
+    });
+  } catch (error) {
+    await connection.rollback();
+    console.error('Error al hacer upsert EPI 12:', error);
+    const status = error.statusCode || 500;
+    return res.status(status).json({ status: 'error', message: error.statusCode ? error.message : 'Error interno al guardar EPI 12', error: error.message });
+  } finally {
+    connection.release();
+  }
+};
+
+const upsertLote = async (req, res) => {
+  const connection = await db.getConnection();
+  try {
+    const items = Array.isArray(req.body?.registros) ? req.body.registros : [];
+    if (items.length === 0) {
+      return res.status(400).json({ status: 'error', message: 'Debe enviar al menos un registro para guardar.' });
+    }
+    await connection.beginTransaction();
+    const audit = {
+      auditUsuId: Number(req.usuario?.id) || Number(req.audit?.audit_usu_id) || 1,
+      auditIp: req.audit?.audit_ip || '127.0.0.1',
+      auditDepId: Number(req.audit?.audit_dep_id) || 1
+    };
+    const results = [];
+    for (const item of items) {
+      const saved = await upsertEpi12Interno(connection, item, audit);
+      results.push(saved);
+    }
+    await connection.commit();
+    return res.json({
+      status: 'success',
+      message: `${results.length} registro(s) EPI 12 guardados correctamente.`,
+      data: results
+    });
+  } catch (error) {
+    await connection.rollback();
+    console.error('Error en upsertLote EPI 12:', error);
+    const status = error.statusCode || 500;
+    return res.status(status).json({ status: 'error', message: error.statusCode ? error.message : 'Error interno al guardar lote EPI 12', error: error.message });
+  } finally {
+    connection.release();
+  }
+};
+
 module.exports = {
   getCatalogos,
+  getConsultaDiaria,
   getRegistros,
   getRegistroPorId,
   crearRegistro,
   actualizarRegistro,
+  upsertRegistro,
+  upsertLote,
   eliminarRegistro
 };

@@ -54,7 +54,8 @@ const getCitas = async (req, res) => {
                 p.cedula_madre_numero,
                 p.numero_hijo,
                 p.es_cedula_madre,
-                s.nombre AS sexo_nombre
+                p.sexo,
+                COALESCE(NULLIF(p.sexo, ''), s.nombre) AS sexo_nombre
             FROM registro_solicitud rs
             LEFT JOIN paciente p ON rs.paciente_id = p.id
             LEFT JOIN lista_tipo_general tc ON rs.tipo_cita_id = tc.id
@@ -152,9 +153,12 @@ const getCitaPorId = async (req, res) => {
                 p.unidad_edad_informada,
                 p.cedula_madre_prefijo,
                 p.cedula_madre_numero,
-                p.numero_hijo
+                p.numero_hijo,
+                p.sexo,
+                COALESCE(NULLIF(p.sexo, ''), s.nombre) AS sexo_nombre
              FROM registro_solicitud rs
              LEFT JOIN paciente p ON rs.paciente_id = p.id
+             LEFT JOIN lista_tipo_general s ON p.sexo_id = s.id AND s.tipo = 'sexo'
              LEFT JOIN lista_tipo_general tc ON rs.tipo_cita_id = tc.id
              LEFT JOIN lista_tipo_general tp ON rs.procedimiento_planificado_id = tp.id
              LEFT JOIN lista_tipo_general td ON rs.diagnostico_motivo_id = td.id

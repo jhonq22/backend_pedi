@@ -78,7 +78,7 @@ const normalizarTipoDocEntrada = (rawTipo, prefijo, numDoc) => {
     return { tipoDoc: t.slice(0, 50), docPrefijo: null };
 };
 
-const generarHCILProvisional = (tipoDoc, numDoc, cedMadreNum, numHijo) => {
+const generarHCILProvisional = (tipoDoc, numDoc, cedMadrePrefijo, cedMadreNum, numHijo) => {
     const cleanDoc = String(numDoc || '').trim().toUpperCase().replace(/\s+/g, '');
     const tipoLower = String(tipoDoc || '').toLowerCase();
     if (
@@ -92,7 +92,11 @@ const generarHCILProvisional = (tipoDoc, numDoc, cedMadreNum, numHijo) => {
     }
     if (cedMadreNum) {
         const digits = String(cedMadreNum).replace(/\D/g, '');
-        if (digits) return `${digits}${numHijo || 1}R`.slice(0, 30);
+        if (digits.length >= 5 && digits.length <= 8) {
+            const pref = String(cedMadrePrefijo || 'V').trim().toUpperCase();
+            const prefSinV = pref === 'E' ? 'E' : '';
+            return `${prefSinV}${digits}${numHijo || 1}R`.slice(0, 30);
+        }
     }
     return `${Date.now().toString().slice(-8)}`;
 };
@@ -265,8 +269,15 @@ const upsertPacienteYRepresentante = async (connection, body, audit, options = {
     const parroquiaNac = parroquia_nacimiento ? String(parroquia_nacimiento).trim().slice(0, 100) : null;
     const lugarNacOtro = !esNacVen && lugar_nacimiento_otro ? String(lugar_nacimiento_otro).trim().slice(0, 150) : null;
 
-    const estadoRes = domicilio_estado ? String(domicilio_estado).trim().slice(0, 100) : null;
-    const municipioRes = domicilio_municipio ? String(domicilio_municipio).trim().slice(0, 100) : null;
+    // Regla de extranjero (Slide 4): cuando es extranjero (país de nacimiento != Venezuela
+    // o nacionalidad sin Venezuela), desactivar ubicación territorial nacional y conservar dirección manual.
+    const tieneNacionalidadVen = listaNacionalidades.length === 0
+        ? esNacVen
+        : listaNacionalidades.some(n => String(n).trim().toLowerCase().includes('venez'));
+    const esPacienteExtranjero = !esNacVen || !tieneNacionalidadVen;
+
+    const estadoRes = esPacienteExtranjero ? null : (domicilio_estado ? String(domicilio_estado).trim().slice(0, 100) : null);
+    const municipioRes = esPacienteExtranjero ? null : (domicilio_municipio ? String(domicilio_municipio).trim().slice(0, 100) : null);
     const direccionRes = domicilio_direccion ? String(domicilio_direccion).trim().slice(0, 500) : null;
 
     const { edad: edadNum, unidad: unidadEdad } = calcularEdadNumericaSimple(fechaNac, fecha_referencia);
@@ -310,7 +321,13 @@ const upsertPacienteYRepresentante = async (connection, body, audit, options = {
         ? String(representante_parentesco_otro).trim().slice(0, 50)
         : null;
     const repDocPrefijo = String(representante_doc_prefijo || contacto_prefijo_documento || 'V').trim().toUpperCase() === 'E' ? 'E' : 'V';
-    const repDoc = representante_doc_numero ? String(representante_doc_numero).replace(/\D/g, '').slice(0, 35) : null;
+    const repDocRawDigits = representante_doc_numero ? String(representante_doc_numero).replace(/\D/g, '') : '';
+    const repDoc = repDocRawDigits ? repDocRawDigits.slice(0, 35) : null;
+    const repDocValidoHcil = (repDocRawDigits.length >= 5 && repDocRawDigits.length <= 8) ? repDocRawDigits : null;
+    const precargaCedulaMadrePref = (isSinDoc && repDocValidoHcil) ? repDocPrefijo : null;
+    const precargaCedulaMadreNum = (isSinDoc && repDocValidoHcil) ? repDocValidoHcil : null;
+    const precargaEsCedulaMadre = (isSinDoc && repDocValidoHcil) ? 1 : 0;
+    const precargaNumHijo = (isSinDoc && repDocValidoHcil) ? 1 : null;
     const repTipoDoc = 'Cédula';
     const repMovilRaw = representante_movil ?? contacto_telefono_principal;
     const repFijoRaw = representante_telefono ?? contacto_telefono_secundario;
@@ -402,6 +419,10 @@ const upsertPacienteYRepresentante = async (connection, body, audit, options = {
                 tipo_documento = ?,
                 prefijo_documento = ?,
                 numero_documento = ?,
+                es_cedula_madre = CASE WHEN ? = 1 THEN 1 ELSE es_cedula_madre END,
+                cedula_madre_prefijo = COALESCE(cedula_madre_prefijo, ?),
+                cedula_madre_numero = COALESCE(cedula_madre_numero, ?),
+                numero_hijo = COALESCE(numero_hijo, ?),
                 primer_nombre = ?,
                 segundo_nombre = ?,
                 primer_apellido = ?,
@@ -450,6 +471,10 @@ const upsertPacienteYRepresentante = async (connection, body, audit, options = {
                 tipo_documento = COALESCE(?, tipo_documento),
                 prefijo_documento = COALESCE(?, prefijo_documento),
                 numero_documento = COALESCE(?, numero_documento),
+                es_cedula_madre = CASE WHEN ? = 1 THEN 1 ELSE es_cedula_madre END,
+                cedula_madre_prefijo = COALESCE(cedula_madre_prefijo, ?),
+                cedula_madre_numero = COALESCE(cedula_madre_numero, ?),
+                numero_hijo = COALESCE(numero_hijo, ?),
                 primer_nombre = COALESCE(NULLIF(primer_nombre, ''), ?),
                 segundo_nombre = COALESCE(NULLIF(segundo_nombre, ''), ?),
                 primer_apellido = COALESCE(NULLIF(primer_apellido, ''), ?),
@@ -471,8 +496,8 @@ const upsertPacienteYRepresentante = async (connection, body, audit, options = {
                 parroquia_nacimiento_id = COALESCE(?, parroquia_nacimiento_id),
                 parroquia_nacimiento = COALESCE(?, parroquia_nacimiento),
                 lugar_nacimiento_otro = COALESCE(?, lugar_nacimiento_otro),
-                estado_residencia = COALESCE(?, estado_residencia),
-                municipio_residencia = COALESCE(?, municipio_residencia),
+                estado_residencia = ?,
+                municipio_residencia = ?,
                 direccion_completa = COALESCE(?, direccion_completa),
                 contacto_primer_nombre = COALESCE(?, contacto_primer_nombre),
                 contacto_segundo_nombre = COALESCE(?, contacto_segundo_nombre),
@@ -501,6 +526,10 @@ const upsertPacienteYRepresentante = async (connection, body, audit, options = {
                 tipoDoc,
                 pacienteDocPrefijo,
                 numDoc,
+                precargaEsCedulaMadre,
+                precargaCedulaMadrePref,
+                precargaCedulaMadreNum,
+                precargaNumHijo,
                 nombresSplit.primero,
                 nombresSplit.segundo,
                 apellidosSplit.primero,
@@ -549,7 +578,7 @@ const upsertPacienteYRepresentante = async (connection, body, audit, options = {
         );
     } else {
         creado = true;
-        finalHc = generarHCILProvisional(tipoDoc, numDoc, repDoc, 1);
+        finalHc = generarHCILProvisional(tipoDoc, numDoc, repDocPrefijo, repDocValidoHcil, 1);
 
         let attempt = 0;
         while (attempt < 5) {
@@ -567,6 +596,9 @@ const upsertPacienteYRepresentante = async (connection, body, audit, options = {
                 prefijo_documento,
                 numero_documento,
                 es_cedula_madre,
+                cedula_madre_prefijo,
+                cedula_madre_numero,
+                numero_hijo,
                 primer_nombre,
                 segundo_nombre,
                 primer_apellido,
@@ -612,12 +644,16 @@ const upsertPacienteYRepresentante = async (connection, body, audit, options = {
                 audit_usu_id,
                 audit_ip,
                 audit_dep_id
-            ) VALUES (?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Venezuela', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)`,
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Venezuela', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)`,
             [
                 finalHc,
                 tipoDoc,
                 pacienteDocPrefijo,
                 numDoc,
+                precargaEsCedulaMadre,
+                precargaCedulaMadrePref,
+                precargaCedulaMadreNum,
+                precargaNumHijo,
                 nombresSplit.primero,
                 nombresSplit.segundo,
                 apellidosSplit.primero,

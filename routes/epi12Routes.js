@@ -17,6 +17,9 @@ const verificarRolInformacionSalud = (req, res, next) => {
 };
 
 router.get('/catalogos', verificarToken, verificarRolInformacionSalud, epi12Controller.getCatalogos);
+router.get('/consulta-diaria', verificarToken, verificarRolInformacionSalud, epi12Controller.getConsultaDiaria);
+router.post('/upsert', verificarToken, verificarRolInformacionSalud, inyectarAuditoria, epi12Controller.upsertRegistro);
+router.post('/upsert-lote', verificarToken, verificarRolInformacionSalud, inyectarAuditoria, epi12Controller.upsertLote);
 router.get('/', verificarToken, verificarRolInformacionSalud, epi12Controller.getRegistros);
 router.get('/:id', verificarToken, verificarRolInformacionSalud, epi12Controller.getRegistroPorId);
 router.post('/', verificarToken, verificarRolInformacionSalud, inyectarAuditoria, epi12Controller.crearRegistro);

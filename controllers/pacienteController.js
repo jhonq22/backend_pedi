@@ -451,9 +451,11 @@ const getPacientePorId = async (req, res) => {
             contactos[0].segundo_apellido = contactos[0].segundo_apellido || normC0.segundo_apellido;
             if (!contactos[0].nombres) contactos[0].nombres = normC0.nombres;
             if (!contactos[0].apellidos) contactos[0].apellidos = normC0.apellidos;
+            if (!paciente.contacto_nacionalidad) paciente.contacto_nacionalidad = contactos[0].nacionalidad;
             if (!paciente.contacto_parentesco) paciente.contacto_parentesco = contactos[0].parentesco || contactos[0].parentesco_nombre;
             if (!paciente.contacto_parentesco_otro) paciente.contacto_parentesco_otro = contactos[0].parentesco_otro;
             if (!paciente.contacto_tipo_documento) paciente.contacto_tipo_documento = contactos[0].tipo_documento || contactos[0].tipo_documento_nombre;
+            if (!paciente.contacto_prefijo_documento) paciente.contacto_prefijo_documento = contactos[0].prefijo_documento;
             if (!paciente.contacto_numero_documento) paciente.contacto_numero_documento = contactos[0].numero_documento;
             if (!paciente.contacto_telefono_principal) paciente.contacto_telefono_principal = contactos[0].telefono_principal;
             if (!paciente.contacto_telefono_secundario) paciente.contacto_telefono_secundario = contactos[0].telefono_secundario;
@@ -1116,24 +1118,68 @@ const updatePaciente = async (req, res) => {
             }
         }
 
-        // 2. Validar duplicidad de cédula materna y número de hijo si aplica
+        // 2. Validar formato y duplicidad de cédula materna/padre/representante y número de hijo si aplica
         const tipoDocStr = String(tipo_documento || '').toLowerCase();
-        const esNoPoseeDoc = tipoDocStr === 'no_posee' || tipo_documento_id === 3 || es_cedula_madre;
-        if (esNoPoseeDoc && cedula_madre_numero && numero_hijo) {
-            const cedulaLimpia = String(cedula_madre_numero).trim().replace(/\D/g, '');
-            const prefijoLimpio = (cedula_madre_prefijo || 'V').trim().toUpperCase();
-            const [duplicadoMaterno] = await connection.query(
-                `SELECT id, primer_nombre, primer_apellido, numero_historia_clinica 
-                 FROM paciente 
-                 WHERE cedula_madre_numero = ? AND numero_hijo = ? AND (cedula_madre_prefijo = ? OR cedula_madre_prefijo IS NULL) AND id != ?`,
-                [cedulaLimpia, numero_hijo, prefijoLimpio, id]
-            );
-            if (duplicadoMaterno.length > 0) {
+        const esNoPoseeDoc = tipoDocStr === 'no_posee' || tipoDocStr === 'no cédulado' || tipoDocStr === 'no cedulado' || tipo_documento_id === 3 || es_cedula_madre;
+        let cedulaMadreLimpia = cedula_madre_numero !== undefined && cedula_madre_numero !== null
+            ? String(cedula_madre_numero).trim().replace(/\D/g, '')
+            : undefined;
+        const prefijoMadreLimpio = cedula_madre_prefijo !== undefined && cedula_madre_prefijo !== null
+            ? (String(cedula_madre_prefijo).trim().toUpperCase() === 'E' ? 'E' : 'V')
+            : undefined;
+
+        if (esNoPoseeDoc && cedulaMadreLimpia) {
+            if (cedulaMadreLimpia.length < 5 || cedulaMadreLimpia.length > 8) {
                 await connection.rollback();
                 return res.status(400).json({
                     status: 'error',
-                    message: `Ya existe otro registro con la Cédula Materna ${prefijoLimpio}-${cedulaLimpia} y el Hijo N° ${numero_hijo} (${duplicadoMaterno[0].primer_nombre} ${duplicadoMaterno[0].primer_apellido} - HCIL: ${duplicadoMaterno[0].numero_historia_clinica})`
+                    message: 'La cédula de Madre / Padre / Representante debe contener entre 5 y 8 dígitos numéricos.'
                 });
+            }
+            if (numero_hijo) {
+                const prefijoCheck = prefijoMadreLimpio || 'V';
+                const [duplicadoMaterno] = await connection.query(
+                    `SELECT id, primer_nombre, primer_apellido, numero_historia_clinica 
+                     FROM paciente 
+                     WHERE cedula_madre_numero = ? AND numero_hijo = ? AND (cedula_madre_prefijo = ? OR cedula_madre_prefijo IS NULL) AND id != ?`,
+                    [cedulaMadreLimpia, numero_hijo, prefijoCheck, id]
+                );
+                if (duplicadoMaterno.length > 0) {
+                    await connection.rollback();
+                    return res.status(400).json({
+                        status: 'error',
+                        message: `Ya existe otro registro con la Cédula de Madre/Padre/Representante ${prefijoCheck}-${cedulaMadreLimpia} y el Hijo N° ${numero_hijo} (${duplicadoMaterno[0].primer_nombre} ${duplicadoMaterno[0].primer_apellido} - HCIL: ${duplicadoMaterno[0].numero_historia_clinica})`
+                    });
+                }
+            }
+        }
+
+        // 2b. Recalcular y validar HCIL si se modificó la identificación (Slide 9)
+        let nuevoHcil = existe[0].numero_historia_clinica;
+        const cambiaIdentidad = tipo_documento !== undefined || numero_documento !== undefined || cedula_madre_numero !== undefined || cedula_madre_prefijo !== undefined || numero_hijo !== undefined;
+        if (cambiaIdentidad) {
+            const candidatoHcil = derivarCodigoHCIL({
+                tipo_documento,
+                tipo_documento_id,
+                numero_documento: esNoPoseeDoc ? null : numero_documento,
+                es_cedula_madre: esNoPoseeDoc ? 1 : 0,
+                cedula_madre_prefijo: prefijoMadreLimpio || 'V',
+                cedula_madre_numero: cedulaMadreLimpia || null,
+                numero_hijo: numero_hijo || 1
+            });
+            if (candidatoHcil && (numero_documento || (esNoPoseeDoc && cedulaMadreLimpia && numero_hijo))) {
+                const [dupHcil] = await connection.query(
+                    'SELECT id, primer_nombre, primer_apellido FROM paciente WHERE numero_historia_clinica = ? AND id != ? LIMIT 1',
+                    [candidatoHcil, id]
+                );
+                if (dupHcil.length > 0) {
+                    await connection.rollback();
+                    return res.status(400).json({
+                        status: 'error',
+                        message: `El número de historia clínica HCIL (${candidatoHcil}) ya pertenece a otro paciente (${dupHcil[0].primer_nombre} ${dupHcil[0].primer_apellido}).`
+                    });
+                }
+                nuevoHcil = candidatoHcil;
             }
         }
 
@@ -1232,10 +1278,11 @@ const updatePaciente = async (req, res) => {
 
         await connection.query(
             `UPDATE paciente SET
+                numero_historia_clinica = COALESCE(?, numero_historia_clinica),
                 tipo_documento_id = COALESCE(?, tipo_documento_id),
                 tipo_documento = COALESCE(?, tipo_documento),
                 prefijo_documento = COALESCE(?, prefijo_documento),
-                numero_documento = COALESCE(?, numero_documento),
+                numero_documento = CASE WHEN ? = 1 THEN ? ELSE COALESCE(?, numero_documento) END,
                 es_cedula_madre = COALESCE(?, es_cedula_madre),
                 cedula_madre_prefijo = COALESCE(?, cedula_madre_prefijo),
                 cedula_madre_numero = COALESCE(?, cedula_madre_numero),
@@ -1308,13 +1355,16 @@ const updatePaciente = async (req, res) => {
                 audit_dep_id = ?
              WHERE id = ?`,
             [
+                nuevoHcil || null,
                 finalTipoDocId !== undefined ? finalTipoDocId : null,
                 tipo_documento !== undefined ? tipo_documento : null,
                 prefijo_documento !== undefined ? prefijo_documento : null,
+                esNoPoseeDoc ? 1 : 0,
+                esNoPoseeDoc ? null : (numero_documento !== undefined ? numero_documento : null),
                 numero_documento !== undefined ? numero_documento : null,
-                es_cedula_madre !== undefined ? (es_cedula_madre ? 1 : 0) : null,
-                cedula_madre_prefijo !== undefined ? cedula_madre_prefijo : null,
-                cedula_madre_numero !== undefined ? cedula_madre_numero : null,
+                esNoPoseeDoc ? 1 : (es_cedula_madre !== undefined ? (es_cedula_madre ? 1 : 0) : null),
+                prefijoMadreLimpio !== undefined ? prefijoMadreLimpio : null,
+                cedulaMadreLimpia !== undefined ? (cedulaMadreLimpia || null) : null,
                 numero_hijo !== undefined ? numero_hijo : null,
                 primer_nombre !== undefined ? primer_nombre : null,
                 segundo_nombre !== undefined ? segundo_nombre : null,
@@ -1556,7 +1606,8 @@ const updatePaciente = async (req, res) => {
         res.json({
             status: 'success',
             message: 'Datos del paciente actualizados exitosamente',
-            id
+            id,
+            numero_historia_clinica: nuevoHcil
         });
     } catch (error) {
         await connection.rollback();

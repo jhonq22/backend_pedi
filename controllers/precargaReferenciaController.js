@@ -536,6 +536,7 @@ const getReferenciaPorId = async (req, res) => {
                     p.lugar_nacimiento_otro,
                     p.estado_residencia,
                     p.municipio_residencia,
+                    p.parroquia_residencia,
                     p.direccion_completa,
                     p.contacto_primer_nombre,
                     p.contacto_segundo_nombre,
@@ -722,6 +723,7 @@ const getReferenciaPorId = async (req, res) => {
                 lugar_nacimiento_otro: r.lugar_nacimiento_otro || '',
                 domicilio_estado: r.estado_residencia || '',
                 domicilio_municipio: r.municipio_residencia || '',
+                domicilio_parroquia: r.parroquia_residencia || '',
                 domicilio_direccion: r.direccion_completa || '',
 
                 // Datos del representante
@@ -761,7 +763,7 @@ const getReferenciaPorId = async (req, res) => {
                 procedimiento_planificado_id: r.procedimiento_planificado_id ? Number(r.procedimiento_planificado_id) : '',
                 procedimiento_planificado_nombre: r.procedimiento_planificado_nombre || '',
                 diagnostico_motivo_id: r.diagnostico_motivo_id ? Number(r.diagnostico_motivo_id) : '',
-                diagnostico_motivo: r.diagnostico_motivo || r.diagnostico_motivo_nombre || '',
+                diagnostico_motivo: r.diagnostico_motivo || r.diagnostico_motivo_nombre || r.dx_cardiologico_texto || '',
                 diagnostico_motivo_nombre: r.diagnostico_motivo_nombre || '',
 
                 // Médico remitente

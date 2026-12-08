@@ -122,7 +122,7 @@ async function run() {
     assert(cat6.status === 200 && cat6.body.catalogos?.tipo_cita?.length > 0 && cat6.body.estados?.length > 0, 'Catalogos rol 6');
     const tipoDocNames = cat6.body.catalogos.tipo_documento_referencia.map(x => x.nombre);
     assert(!tipoDocNames.some(n => n.toLowerCase() === 'no indicado'), 'No debe existir No indicado');
-    assert(tipoDocNames.includes('Cédula') && tipoDocNames.includes('No Cédulado') && tipoDocNames.includes('Pasaporte') && tipoDocNames.includes('Sin documento'), 'Catálogo tipo_documento Fase 2 OK: ' + JSON.stringify(tipoDocNames));
+    assert(tipoDocNames.includes('Cédula') && tipoDocNames.includes('No Cédulado') && tipoDocNames.includes('Pasaporte') && !tipoDocNames.includes('Sin documento'), 'Catálogo tipo_documento 07.12.2026 OK: ' + JSON.stringify(tipoDocNames));
     const sexoNames = cat6.body.catalogos.sexo_referencia.map(x => x.nombre);
     assert(sexoNames.length === 2 && sexoNames.includes('Femenino') && sexoNames.includes('Masculino'), 'Solo Femenino/Masculino: ' + JSON.stringify(sexoNames));
     const parentescoNames = cat6.body.catalogos.parentesco_referencia.map(x => x.nombre);

@@ -330,8 +330,13 @@ const createExamenFisico = async (req, res) => {
             external_genital_exam: cleanVal(b.external_genital_exam, 'Normal'),
             external_genital_exam_notes: cleanVal(b.external_genital_exam_notes),
 
-            // 05 Neurología global y mental
-            neurologic_exam_overall: cleanVal(b.neurologic_exam_overall, 'Normal'),
+            // 05 Neurología global y mental (Slides 24-25)
+            neurologic_exam_overall: cleanVal(b.evaluacion_neurologica_estado || b.neurologic_exam_overall, 'Normal'),
+            evaluacion_neurologica_estado: (() => {
+                const rawNeuro = String(b.evaluacion_neurologica_estado || b.neurologic_exam_overall || 'Normal').trim().toUpperCase();
+                return (rawNeuro === 'ALTERADO' || rawNeuro === 'ANORMAL') ? 'Alterado' : 'Normal';
+            })(),
+            lactante_evaluacion_activa: toBoolNum(b.lactante_evaluacion_activa),
             neurologic_exam_age_appropriate: cleanVal(b.neurologic_exam_age_appropriate, 'Sí'),
             focal_neurologic_deficit: cleanVal(b.focal_neurologic_deficit, 'Ausente'),
             focal_neurologic_deficit_notes: cleanVal(b.focal_neurologic_deficit_notes),

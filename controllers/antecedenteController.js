@@ -259,6 +259,24 @@ const saveAntecedentes = async (req, res) => {
         const fiebre_reumatica_fecha_inicio = cleanVal(b.fiebre_reumatica_fecha_inicio || b.rheumatic_fever_onset_date);
         const fiebre_reumatica_edad = cleanVal(b.fiebre_reumatica_edad || b.rheumatic_fever_age);
         const fiebre_reumatica_cardiopatia_previa = cleanVal(b.fiebre_reumatica_cardiopatia_previa || b.previous_rheumatic_heart_disease);
+        const endocarditis_infecciosa = cleanVal(b.endocarditis_infecciosa || b.infective_endocarditis_history, 'No');
+        const endocarditis_fecha_inicio = cleanVal(b.endocarditis_fecha_inicio);
+        const endocarditis_edad_valor = cleanVal(b.endocarditis_edad_valor);
+        const endocarditis_edad_unidad = cleanVal(b.endocarditis_edad_unidad);
+        const rawEndoEst = cleanVal(b.endocarditis_estructura_afectada);
+        const rawEndoAtb = cleanVal(b.endocarditis_antibioticoterapia);
+        if (rawEndoEst && String(rawEndoEst).length > 250) {
+            const err = new Error('La estructura afectada en endocarditis infecciosa no puede superar los 250 caracteres.');
+            err.statusCode = 400;
+            throw err;
+        }
+        if (rawEndoAtb && String(rawEndoAtb).length > 500) {
+            const err = new Error('La antibioticoterapia recibida en endocarditis infecciosa no puede superar los 500 caracteres.');
+            err.statusCode = 400;
+            throw err;
+        }
+        const endocarditis_estructura_afectada = rawEndoEst ? String(rawEndoEst).trim().slice(0, 250) : null;
+        const endocarditis_antibioticoterapia = rawEndoAtb ? String(rawEndoAtb).trim().slice(0, 500) : null;
         const sindrome_genetico = cleanVal(b.sindrome_genetico || b.genetic_syndrome_history, 'No');
         const sindrome_genetico_otro = cleanVal(b.sindrome_genetico_otro || b.genetic_syndrome_other);
         const miopatia = cleanVal(b.miopatia || b.myopathy_history, 'No');
@@ -317,6 +335,12 @@ const saveAntecedentes = async (req, res) => {
                     fiebre_reumatica_fecha_inicio = ?,
                     fiebre_reumatica_edad = ?,
                     fiebre_reumatica_cardiopatia_previa = ?,
+                    endocarditis_infecciosa = ?,
+                    endocarditis_fecha_inicio = ?,
+                    endocarditis_edad_valor = ?,
+                    endocarditis_edad_unidad = ?,
+                    endocarditis_estructura_afectada = ?,
+                    endocarditis_antibioticoterapia = ?,
                     sindrome_genetico = ?,
                     sindrome_genetico_otro = ?,
                     miopatia = ?,
@@ -368,6 +392,12 @@ const saveAntecedentes = async (req, res) => {
                     fiebre_reumatica_fecha_inicio,
                     fiebre_reumatica_edad,
                     fiebre_reumatica_cardiopatia_previa,
+                    endocarditis_infecciosa,
+                    endocarditis_fecha_inicio,
+                    endocarditis_edad_valor,
+                    endocarditis_edad_unidad,
+                    endocarditis_estructura_afectada,
+                    endocarditis_antibioticoterapia,
                     sindrome_genetico,
                     sindrome_genetico_otro,
                     miopatia,
@@ -424,6 +454,12 @@ const saveAntecedentes = async (req, res) => {
                     fiebre_reumatica_fecha_inicio,
                     fiebre_reumatica_edad,
                     fiebre_reumatica_cardiopatia_previa,
+                    endocarditis_infecciosa,
+                    endocarditis_fecha_inicio,
+                    endocarditis_edad_valor,
+                    endocarditis_edad_unidad,
+                    endocarditis_estructura_afectada,
+                    endocarditis_antibioticoterapia,
                     sindrome_genetico,
                     sindrome_genetico_otro,
                     miopatia,
@@ -448,7 +484,7 @@ const saveAntecedentes = async (req, res) => {
                     audit_usu_id,
                     audit_ip,
                     audit_dep_id
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
                 [
                     targetPacienteId,
                     targetSolicitudId,
@@ -476,6 +512,12 @@ const saveAntecedentes = async (req, res) => {
                     fiebre_reumatica_fecha_inicio,
                     fiebre_reumatica_edad,
                     fiebre_reumatica_cardiopatia_previa,
+                    endocarditis_infecciosa,
+                    endocarditis_fecha_inicio,
+                    endocarditis_edad_valor,
+                    endocarditis_edad_unidad,
+                    endocarditis_estructura_afectada,
+                    endocarditis_antibioticoterapia,
                     sindrome_genetico,
                     sindrome_genetico_otro,
                     miopatia,

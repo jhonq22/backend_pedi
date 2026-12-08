@@ -30,8 +30,14 @@ const calcularEdadDesglosada = (fechaNacimientoStr) => {
         anos,
         meses,
         dias,
-        cadena: `${anos} a, ${meses} m, ${dias} d`
+        cadena: `${anos} a, ${meses} m, ${dias} d`,
+        texto: `${anos} ${anos === 1 ? 'AÑO' : 'AÑOS'}, ${meses} ${meses === 1 ? 'MES' : 'MESES'}, ${dias} ${dias === 1 ? 'DÍA' : 'DÍAS'}`
     };
+};
+
+const limpiarPrefijoV = (val) => {
+    if (!val) return '';
+    return String(val).trim().toUpperCase().replace(/^V-?(?=\d)/i, '');
 };
 
 /**
@@ -252,12 +258,19 @@ const getPacientes = async (req, res) => {
                 COALESCE(NULLIF(CONCAT_WS(' ', p.contacto_primer_nombre, p.contacto_segundo_nombre), ''), p.contacto_nombres) AS contacto_nombres,
                 COALESCE(NULLIF(CONCAT_WS(' ', p.contacto_primer_apellido, p.contacto_segundo_apellido), ''), p.contacto_apellidos) AS contacto_apellidos,
                 (
-                    SELECT rs_last.fecha_cita
+                    SELECT DATE_FORMAT(COALESCE(rs_last.fecha_cita, rs_last.fecha_solicitud), '%Y-%m-%d')
                     FROM registro_solicitud rs_last
                     WHERE rs_last.paciente_id = p.id
                     ORDER BY rs_last.id DESC
                     LIMIT 1
                 ) AS fecha_cita_programada,
+                (
+                    SELECT DATE_FORMAT(COALESCE(rs_last.fecha_cita, rs_last.fecha_solicitud), '%Y-%m-%d')
+                    FROM registro_solicitud rs_last
+                    WHERE rs_last.paciente_id = p.id
+                    ORDER BY rs_last.id DESC
+                    LIMIT 1
+                ) AS fecha_cita,
                 p.estatus,
                 p.fecha_creacion,
                 p.fecha_actualizacion
@@ -272,6 +285,19 @@ const getPacientes = async (req, res) => {
 
         const [rows] = await db.query(query, [...whereParams, Number(limit), Number(offset)]);
 
+        const enrichedRows = rows.map(r => {
+            const edadObj = calcularEdadDesglosada(r.fecha_nacimiento);
+            const edadTxt = edadObj
+                ? edadObj.texto
+                : (r.edad_informada ? `${r.edad_informada} ${String(r.unidad_edad_informada || 'AÑOS').toUpperCase()}` : '');
+            return {
+                ...r,
+                numero_historia_clinica: limpiarPrefijoV(r.numero_historia_clinica),
+                prefijo_documento: r.prefijo_documento || (r.numero_documento && String(r.tipo_documento || '').toLowerCase().includes('ced') ? 'V' : r.prefijo_documento),
+                edad_texto: edadTxt
+            };
+        });
+
         const countQuery = `SELECT COUNT(*) as total FROM paciente p WHERE ${whereSql}`;
         const [totalRows] = await db.query(countQuery, whereParams);
 
@@ -280,7 +306,7 @@ const getPacientes = async (req, res) => {
             total: totalRows[0].total,
             limit: Number(limit),
             offset: Number(offset),
-            data: rows
+            data: enrichedRows
         });
     } catch (error) {
         console.error('Error al listar pacientes:', error);
@@ -325,7 +351,12 @@ const getPacientePorId = async (req, res) => {
         }
 
         const paciente = pacientes[0];
+        paciente.numero_historia_clinica = limpiarPrefijoV(paciente.numero_historia_clinica);
+        paciente.nombre_completo = [paciente.primer_nombre, paciente.segundo_nombre, paciente.primer_apellido, paciente.segundo_apellido].filter(Boolean).join(' ').trim();
         paciente.edad_desglosada = calcularEdadDesglosada(paciente.fecha_nacimiento);
+        paciente.edad_texto = paciente.edad_desglosada
+            ? paciente.edad_desglosada.texto
+            : (paciente.edad_informada ? `${paciente.edad_informada} ${String(paciente.unidad_edad_informada || 'AÑOS').toUpperCase()}` : 'SIN REGISTRAR');
 
         // 2. Contactos responsables
         const [contactos] = await db.query(

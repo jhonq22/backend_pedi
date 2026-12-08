@@ -549,6 +549,7 @@ const getConsultaDiaria = async (req, res) => {
         p.id AS paciente_id,
         e.id AS epi12_id,
         e.id AS id,
+        DATE_FORMAT(COALESCE(rs.fecha_cita, e.fecha_atencion, rs.fecha_solicitud, p.fecha_creacion), '%Y-%m-%d') AS fecha_cita,
         DATE_FORMAT(COALESCE(e.fecha_atencion, rs.fecha_cita, rs.fecha_solicitud, p.fecha_creacion), '%Y-%m-%d') AS fecha_atencion,
         DATE_FORMAT(COALESCE(e.fecha_notificacion, e.fecha_atencion, rs.fecha_cita, rs.fecha_solicitud, CURDATE()), '%Y-%m-%d') AS fecha_notificacion,
         e.semana_epidemiologica,
@@ -631,6 +632,8 @@ const getConsultaDiaria = async (req, res) => {
       const grupoEtario = r.grupo_etario || calcularGrupoEtario(r.fecha_nacimiento, r.edad_informada, r.unidad_edad_informada);
       return {
         ...r,
+        numero_historia_clinica: String(r.numero_historia_clinica || '').trim().toUpperCase().replace(/^V-?(?=\d)/i, ''),
+        fecha_cita: r.fecha_cita || fechaAt,
         fecha_atencion: fechaAt,
         semana_epidemiologica: r.semana_epidemiologica || epiCalc.semana,
         anio_epidemiologico: r.anio_epidemiologico || epiCalc.anio,

@@ -49,6 +49,8 @@ const getCitas = async (req, res) => {
                 p.fecha_nacimiento,
                 p.edad_informada,
                 p.unidad_edad_informada,
+                p.tipo_documento,
+                p.prefijo_documento,
                 p.numero_documento,
                 p.cedula_madre_prefijo,
                 p.cedula_madre_numero,
@@ -106,10 +108,41 @@ const getCitas = async (req, res) => {
 
         const [rows] = await db.query(query, params);
 
+        const formatEdadLimpia = (r) => {
+            if (r.fecha_nacimiento) {
+                const fn = new Date(r.fecha_nacimiento);
+                const hoy = new Date();
+                if (!Number.isNaN(fn.getTime()) && fn <= hoy) {
+                    let anos = hoy.getFullYear() - fn.getFullYear();
+                    let meses = hoy.getMonth() - fn.getMonth();
+                    let dias = hoy.getDate() - fn.getDate();
+                    if (dias < 0) {
+                        meses--;
+                        dias += new Date(hoy.getFullYear(), hoy.getMonth(), 0).getDate();
+                    }
+                    if (meses < 0) {
+                        anos--;
+                        meses += 12;
+                    }
+                    return `${anos} ${anos === 1 ? 'AÑO' : 'AÑOS'}, ${meses} ${meses === 1 ? 'MES' : 'MESES'}, ${dias} ${dias === 1 ? 'DÍA' : 'DÍAS'}`;
+                }
+            }
+            if (r.edad_informada) {
+                return `${r.edad_informada} ${String(r.unidad_edad_informada || 'AÑOS').toUpperCase()}`;
+            }
+            return '';
+        };
+
+        const cleaned = rows.map(r => ({
+            ...r,
+            numero_historia_clinica: String(r.numero_historia_clinica || '').trim().toUpperCase().replace(/^V-?(?=\d)/i, ''),
+            edad_texto: formatEdadLimpia(r)
+        }));
+
         res.json({
             status: 'success',
-            total: rows.length,
-            data: rows
+            total: cleaned.length,
+            data: cleaned
         });
     } catch (error) {
         console.error('Error al listar citas de agenda desde registro_solicitud:', error);

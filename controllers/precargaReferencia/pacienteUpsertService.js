@@ -138,6 +138,7 @@ const upsertPacienteYRepresentante = async (connection, body, audit, options = {
         lugar_nacimiento_otro,
         domicilio_estado,
         domicilio_municipio,
+        domicilio_parroquia,
         domicilio_direccion,
         fecha_referencia,
         representante_primer_nombre,
@@ -278,6 +279,7 @@ const upsertPacienteYRepresentante = async (connection, body, audit, options = {
 
     const estadoRes = esPacienteExtranjero ? null : (domicilio_estado ? String(domicilio_estado).trim().slice(0, 100) : null);
     const municipioRes = esPacienteExtranjero ? null : (domicilio_municipio ? String(domicilio_municipio).trim().slice(0, 100) : null);
+    const parroquiaRes = esPacienteExtranjero ? null : (domicilio_parroquia ? String(domicilio_parroquia).trim().slice(0, 100) : null);
     const direccionRes = domicilio_direccion ? String(domicilio_direccion).trim().slice(0, 500) : null;
 
     const { edad: edadNum, unidad: unidadEdad } = calcularEdadNumericaSimple(fechaNac, fecha_referencia);
@@ -446,6 +448,7 @@ const upsertPacienteYRepresentante = async (connection, body, audit, options = {
                 lugar_nacimiento_otro = ?,
                 estado_residencia = ?,
                 municipio_residencia = ?,
+                parroquia_residencia = ?,
                 direccion_completa = ?,
                 contacto_primer_nombre = COALESCE(?, contacto_primer_nombre),
                 contacto_segundo_nombre = ?,
@@ -498,6 +501,7 @@ const upsertPacienteYRepresentante = async (connection, body, audit, options = {
                 lugar_nacimiento_otro = COALESCE(?, lugar_nacimiento_otro),
                 estado_residencia = ?,
                 municipio_residencia = ?,
+                parroquia_residencia = ?,
                 direccion_completa = COALESCE(?, direccion_completa),
                 contacto_primer_nombre = COALESCE(?, contacto_primer_nombre),
                 contacto_segundo_nombre = COALESCE(?, contacto_segundo_nombre),
@@ -553,6 +557,7 @@ const upsertPacienteYRepresentante = async (connection, body, audit, options = {
                 lugarNacOtro,
                 estadoRes,
                 municipioRes,
+                parroquiaRes,
                 direccionRes,
                 repPrimerNombre,
                 repSegundoNombre,
@@ -623,6 +628,7 @@ const upsertPacienteYRepresentante = async (connection, body, audit, options = {
                 pais_residencia,
                 estado_residencia,
                 municipio_residencia,
+                parroquia_residencia,
                 direccion_completa,
                 contacto_primer_nombre,
                 contacto_segundo_nombre,
@@ -644,7 +650,7 @@ const upsertPacienteYRepresentante = async (connection, body, audit, options = {
                 audit_usu_id,
                 audit_ip,
                 audit_dep_id
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Venezuela', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)`,
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Venezuela', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)`,
             [
                 finalHc,
                 tipoDoc,
@@ -677,6 +683,7 @@ const upsertPacienteYRepresentante = async (connection, body, audit, options = {
                 lugarNacOtro,
                 estadoRes,
                 municipioRes,
+                parroquiaRes,
                 direccionRes,
                 repPrimerNombre,
                 repSegundoNombre,

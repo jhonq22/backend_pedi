@@ -12,6 +12,7 @@ const {
     registrarHistorialReferencia
 } = require('./precargaReferencia/detallesReferenciaService');
 const { asociarExamenesPendientesASolicitud } = require('./examenesRealizadosController');
+const { formatearEdadCondicional } = require('../helpers/edadHelper');
 
 const parseUserCentroIds = (centroSaludRaw) => {
     if (!centroSaludRaw) return [];
@@ -341,6 +342,7 @@ const getCatalogosPrecarga = async (req, res) => {
 const listarHistoricoReferencias = async (req, res) => {
     try {
         const {
+            tipo_vista,
             estado_referencia,
             prioridad_solicitada,
             centro_salud_id,
@@ -362,7 +364,7 @@ const listarHistoricoReferencias = async (req, res) => {
                 rs.correlativo_centro,
                 rs.paciente_id,
                 rs.centro_salud_id,
-                COALESCE(NULLIF(rs.centro_origen_nombre, ''), cs.descripcion) AS centro_origen_nombre,
+                TRIM(BOTH '\n' FROM TRIM(BOTH '\r' FROM TRIM(COALESCE(NULLIF(TRIM(rs.centro_origen_nombre), ''), cs.descripcion)))) AS centro_origen_nombre,
                 rs.fecha_solicitud,
                 COALESCE(rs.fecha_referencia, rs.fecha_solicitud) AS fecha_referencia,
                 DATE_FORMAT(rs.fecha_cita, '%Y-%m-%d') AS fecha_cita,
@@ -389,10 +391,16 @@ const listarHistoricoReferencias = async (req, res) => {
                 p.primer_apellido,
                 p.segundo_apellido,
                 CONCAT_WS(' ', p.primer_nombre, p.segundo_nombre, p.primer_apellido, p.segundo_apellido) AS paciente_nombre_completo,
+                p.tipo_documento,
+                p.prefijo_documento,
+                p.numero_documento,
+                p.fecha_nacimiento,
                 p.tipo_documento AS paciente_tipo_documento,
                 p.prefijo_documento AS paciente_doc_prefijo,
                 p.numero_documento AS paciente_num_documento,
                 p.fecha_nacimiento AS paciente_fecha_nacimiento,
+                p.edad_informada,
+                p.unidad_edad_informada,
                 p.sexo AS paciente_sexo_registrado,
                 p.estado_residencia AS domicilio_estado,
                 p.contacto_primer_nombre AS representante_primer_nombre,
@@ -435,6 +443,15 @@ const listarHistoricoReferencias = async (req, res) => {
         } else if (centro_salud_id) {
             query += ' AND rs.centro_salud_id = ?';
             params.push(Number(centro_salud_id));
+        }
+
+        if (tipo_vista) {
+            const vistaNorm = String(tipo_vista).trim().toLowerCase();
+            if (vistaNorm === 'referidos') {
+                query += ' AND rs.fecha_cita IS NULL';
+            } else if (vistaNorm === 'citados') {
+                query += ' AND rs.fecha_cita IS NOT NULL';
+            }
         }
 
         if (estado_referencia) {
@@ -491,10 +508,23 @@ const listarHistoricoReferencias = async (req, res) => {
         query += ' ORDER BY rs.id DESC';
 
         const [rows] = await db.query(query, params);
+        const enriched = rows.map((r) => {
+            const edadCalc = formatearEdadCondicional({
+                fecha_nacimiento: r.fecha_nacimiento || r.paciente_fecha_nacimiento,
+                edad_informada: r.edad_informada,
+                unidad_edad_informada: r.unidad_edad_informada,
+                paciente_edad_referencia: r.paciente_edad_referencia
+            });
+            return {
+                ...r,
+                edad_calculada: edadCalc || 'N/D',
+                paciente_edad_referencia: edadCalc || r.paciente_edad_referencia || ''
+            };
+        });
         res.json({
             status: 'success',
-            total: rows.length,
-            data: rows
+            total: enriched.length,
+            data: enriched
         });
     } catch (error) {
         console.error('Error al listar histórico de referencias:', error);

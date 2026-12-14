@@ -45,6 +45,18 @@ const verificarRolReferencia = (req, res, next) => {
     });
 };
 
+// Permitir lectura de detalle de referencia también a Consulta (rol 4) y Hospitalización (rol 5) para vista PDF
+const verificarRolLeerReferencia = (req, res, next) => {
+    const rolId = Number(req.usuario?.rol_id);
+    if (rolId === 1 || rolId === 2 || rolId === 4 || rolId === 5 || rolId === 6) {
+        return next();
+    }
+    return res.status(403).json({
+        status: 'error',
+        message: 'Acceso restringido al detalle de Referencias.'
+    });
+};
+
 // Rol 2 (Red de Enlace) solo puede consultar y actualizar, nunca crear nuevas precargas
 const verificarRolCrearPrecarga = (req, res, next) => {
     const rolId = Number(req.usuario?.rol_id);
@@ -60,7 +72,7 @@ const verificarRolCrearPrecarga = (req, res, next) => {
 router.get('/catalogos', verificarToken, verificarRolReferencia, precargaController.getCatalogosPrecarga);
 router.get('/buscar-paciente', verificarToken, verificarRolReferencia, precargaController.buscarPacientePorDocumento);
 router.get('/precarga', verificarToken, verificarRolReferencia, precargaController.listarHistoricoReferencias);
-router.get('/precarga/:id', verificarToken, verificarRolReferencia, precargaController.getReferenciaPorId);
+router.get('/precarga/:id', verificarToken, verificarRolLeerReferencia, precargaController.getReferenciaPorId);
 router.post('/precarga', verificarToken, verificarRolCrearPrecarga, inyectarAuditoria, precargaController.crearPrecargaReferencia);
 router.put('/precarga/:id', verificarToken, verificarRolReferencia, inyectarAuditoria, precargaController.actualizarPrecargaReferencia);
 

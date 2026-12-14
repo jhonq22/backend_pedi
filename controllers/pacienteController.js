@@ -1,39 +1,6 @@
 // controllers/pacienteController.js
 const db = require('../config/db');
-
-/**
- * Función auxiliar para calcular la edad desglosada en años, meses y días
- */
-const calcularEdadDesglosada = (fechaNacimientoStr) => {
-    if (!fechaNacimientoStr) return null;
-    const nacimiento = new Date(fechaNacimientoStr);
-    const hoy = new Date();
-
-    if (isNaN(nacimiento.getTime()) || nacimiento > hoy) return null;
-
-    let anos = hoy.getFullYear() - nacimiento.getFullYear();
-    let meses = hoy.getMonth() - nacimiento.getMonth();
-    let dias = hoy.getDate() - nacimiento.getDate();
-
-    if (dias < 0) {
-        meses--;
-        // Días en el mes anterior
-        const mesAnterior = new Date(hoy.getFullYear(), hoy.getMonth(), 0);
-        dias += mesAnterior.getDate();
-    }
-    if (meses < 0) {
-        anos--;
-        meses += 12;
-    }
-
-    return {
-        anos,
-        meses,
-        dias,
-        cadena: `${anos} a, ${meses} m, ${dias} d`,
-        texto: `${anos} ${anos === 1 ? 'AÑO' : 'AÑOS'}, ${meses} ${meses === 1 ? 'MES' : 'MESES'}, ${dias} ${dias === 1 ? 'DÍA' : 'DÍAS'}`
-    };
-};
+const { calcularEdadDesglosada } = require('../helpers/edadHelper');
 
 const limpiarPrefijoV = (val) => {
     if (!val) return '';
@@ -123,7 +90,7 @@ const normalizarNombreContacto = ({
  */
 const getPacientes = async (req, res) => {
     try {
-        const { q, estatus = 1, fecha, fecha_inicio, fecha_fin, fecha_desde, fecha_hasta, limit = 50, offset = 0 } = req.query;
+        const { q, estatus = 1, tipo_vista, actualizado_info_salud, fecha, fecha_inicio, fecha_fin, fecha_desde, fecha_hasta, limit = 50, offset = 0 } = req.query;
 
         const whereClauses = ['p.estatus = ?'];
         const whereParams = [estatus];
@@ -208,6 +175,13 @@ const getPacientes = async (req, res) => {
             whereParams.push(...creacionParams, ...solParams);
         }
 
+        const vistaInfo = String(tipo_vista || '').trim().toLowerCase();
+        if (vistaInfo === 'actualizados' || vistaInfo === 'historia' || String(actualizado_info_salud) === '1') {
+            whereClauses.push(`COALESCE((SELECT rs_is.actualizado_info_salud FROM registro_solicitud rs_is WHERE rs_is.paciente_id = p.id ORDER BY rs_is.id DESC LIMIT 1), 0) = 1`);
+        } else if (vistaInfo === 'programados' || vistaInfo === 'pendientes' || String(actualizado_info_salud) === '0') {
+            whereClauses.push(`COALESCE((SELECT rs_is.actualizado_info_salud FROM registro_solicitud rs_is WHERE rs_is.paciente_id = p.id ORDER BY rs_is.id DESC LIMIT 1), 0) = 0`);
+        }
+
         const whereSql = whereClauses.join(' AND ');
 
         const query = `
@@ -271,6 +245,20 @@ const getPacientes = async (req, res) => {
                     ORDER BY rs_last.id DESC
                     LIMIT 1
                 ) AS fecha_cita,
+                COALESCE((
+                    SELECT rs_last.actualizado_info_salud
+                    FROM registro_solicitud rs_last
+                    WHERE rs_last.paciente_id = p.id
+                    ORDER BY rs_last.id DESC
+                    LIMIT 1
+                ), 0) AS actualizado_info_salud,
+                (
+                    SELECT rs_last.fecha_actualizacion_info_salud
+                    FROM registro_solicitud rs_last
+                    WHERE rs_last.paciente_id = p.id
+                    ORDER BY rs_last.id DESC
+                    LIMIT 1
+                ) AS fecha_actualizacion_info_salud,
                 p.estatus,
                 p.fecha_creacion,
                 p.fecha_actualizacion
@@ -382,6 +370,7 @@ const getPacientePorId = async (req, res) => {
         // 4. Solicitudes asociadas y solicitud activa
         let [solicitudes] = await db.query(
             `SELECT rs.*,
+                    TRIM(BOTH '\n' FROM TRIM(BOTH '\r' FROM TRIM(COALESCE(NULLIF(TRIM(rs.centro_origen_nombre), ''), cs.descripcion)))) AS centro_origen_nombre,
                     cs.descripcion AS centro_salud_nombre,
                     top.nombre AS tipo_operacion_nombre,
                     tc.nombre AS tipo_cita_nombre,
@@ -1021,6 +1010,20 @@ const createPaciente = async (req, res) => {
             ]
         );
 
+        // Si Información de Salud (rol_id = 3) actualiza los datos del paciente, marcar actualizado_info_salud = 1
+        if (Number(req.usuario?.rol_id) === 3 || req.body?.marcar_actualizado_info_salud) {
+            await connection.query(
+                `UPDATE registro_solicitud
+                 SET actualizado_info_salud = 1,
+                     fecha_actualizacion_info_salud = NOW(),
+                     audit_usu_id = ?,
+                     audit_ip = ?,
+                     audit_dep_id = ?
+                 WHERE paciente_id = ?`,
+                [audit.audit_usu_id, audit.audit_ip, audit.audit_dep_id, id]
+            );
+        }
+
         await connection.commit();
 
         res.status(201).json({
@@ -1630,6 +1633,20 @@ const updatePaciente = async (req, res) => {
                     );
                 }
             }
+        }
+
+        // Si Información de Salud (rol_id = 3) actualiza los datos del paciente, marcar actualizado_info_salud = 1
+        if (Number(req.usuario?.rol_id) === 3 || req.body?.marcar_actualizado_info_salud) {
+            await connection.query(
+                `UPDATE registro_solicitud
+                 SET actualizado_info_salud = 1,
+                     fecha_actualizacion_info_salud = NOW(),
+                     audit_usu_id = ?,
+                     audit_ip = ?,
+                     audit_dep_id = ?
+                 WHERE paciente_id = ?`,
+                [audit.audit_usu_id, audit.audit_ip, audit.audit_dep_id, id]
+            );
         }
 
         await connection.commit();

@@ -9,6 +9,7 @@ const getSolicitudes = async (req, res) => {
         const { paciente_id, estatus, centro_salud_id, tipo_operacion_id } = req.query;
         let query = `
             SELECT rs.*,
+                   TRIM(BOTH '\n' FROM TRIM(BOTH '\r' FROM TRIM(COALESCE(NULLIF(TRIM(rs.centro_origen_nombre), ''), cs.descripcion)))) AS centro_origen_nombre,
                    CONCAT_WS(' ', p.primer_nombre, p.segundo_nombre, p.primer_apellido, p.segundo_apellido) AS paciente_nombre,
                    p.numero_historia_clinica,
                    cs.descripcion AS centro_salud_nombre,
@@ -60,6 +61,7 @@ const getSolicitudPorId = async (req, res) => {
         const { id } = req.params;
         const [rows] = await db.query(
             `SELECT rs.*,
+                    TRIM(BOTH '\n' FROM TRIM(BOTH '\r' FROM TRIM(COALESCE(NULLIF(TRIM(rs.centro_origen_nombre), ''), cs.descripcion)))) AS centro_origen_nombre,
                     CONCAT_WS(' ', p.primer_nombre, p.segundo_nombre, p.primer_apellido, p.segundo_apellido) AS paciente_nombre,
                     p.numero_historia_clinica,
                     cs.descripcion AS centro_salud_nombre,
@@ -104,6 +106,7 @@ const getOCrearSolicitudActiva = async (req, res) => {
         // Buscar solicitud pendiente, programada o activa existente
         const [existentes] = await db.query(
             `SELECT rs.*,
+                    TRIM(BOTH '\n' FROM TRIM(BOTH '\r' FROM TRIM(COALESCE(NULLIF(TRIM(rs.centro_origen_nombre), ''), cs.descripcion)))) AS centro_origen_nombre,
                     cs.descripcion AS centro_salud_nombre,
                     top.nombre AS tipo_operacion_nombre,
                     tc.nombre AS tipo_cita_nombre,
@@ -144,6 +147,7 @@ const getOCrearSolicitudActiva = async (req, res) => {
 
         const [nueva] = await db.query(
             `SELECT rs.*,
+                    TRIM(BOTH '\n' FROM TRIM(BOTH '\r' FROM TRIM(COALESCE(NULLIF(TRIM(rs.centro_origen_nombre), ''), cs.descripcion)))) AS centro_origen_nombre,
                     cs.descripcion AS centro_salud_nombre,
                     top.nombre AS tipo_operacion_nombre,
                     tc.nombre AS tipo_cita_nombre,
@@ -360,7 +364,22 @@ const updateSolicitud = async (req, res) => {
 const getExpedienteIntegral = async (req, res) => {
     try {
         const { id } = req.params;
-        const [solicitudes] = await db.query('SELECT * FROM registro_solicitud WHERE id = ?', [id]);
+        const [solicitudes] = await db.query(
+            `SELECT rs.*,
+                    TRIM(BOTH '\n' FROM TRIM(BOTH '\r' FROM TRIM(COALESCE(NULLIF(TRIM(rs.centro_origen_nombre), ''), cs.descripcion)))) AS centro_origen_nombre,
+                    cs.descripcion AS centro_salud_nombre,
+                    tc.nombre AS tipo_cita_nombre,
+                    COALESCE(tp.nombre, top.nombre) AS procedimiento_nombre,
+                    COALESCE(NULLIF(TRIM(rs.diagnostico_motivo), ''), td.nombre, rs.dx_cardiologico_texto) AS diagnostico_motivo
+             FROM registro_solicitud rs
+             LEFT JOIN lista_centro_salud cs ON rs.centro_salud_id = cs.id
+             LEFT JOIN lista_tipo_general tc ON rs.tipo_cita_id = tc.id
+             LEFT JOIN lista_tipo_general tp ON rs.procedimiento_planificado_id = tp.id
+             LEFT JOIN lista_tipo_general td ON rs.diagnostico_motivo_id = td.id
+             LEFT JOIN tipo_operacion top ON rs.tipo_operacion_id = top.id
+             WHERE rs.id = ?`,
+            [id]
+        );
         if (solicitudes.length === 0) {
             return res.status(404).json({ status: 'error', message: 'Solicitud no encontrada' });
         }

@@ -1,5 +1,6 @@
 // controllers/agendaController.js
 const db = require('../config/db');
+const { formatearEdadCondicional } = require('../helpers/edadHelper');
 
 /**
  * Listar citas/solicitudes de agenda con filtros por fecha, mes, estado, término de búsqueda o paciente
@@ -15,6 +16,9 @@ const getCitas = async (req, res) => {
                 rs.id AS solicitud_id,
                 rs.id AS registro_solicitud_id,
                 rs.paciente_id,
+                rs.centro_salud_id,
+                TRIM(BOTH '\n' FROM TRIM(BOTH '\r' FROM TRIM(COALESCE(NULLIF(TRIM(rs.centro_origen_nombre), ''), cs.descripcion)))) AS centro_origen_nombre,
+                cs.descripcion AS centro_salud_nombre,
                 COALESCE(rs.fecha_cita, rs.fecha_solicitud) AS fecha_cita,
                 rs.fecha_solicitud,
                 rs.horario_cita,
@@ -26,8 +30,11 @@ const getCitas = async (req, res) => {
                 COALESCE(tp.nombre, top.nombre) AS procedimiento_nombre,
                 rs.tipo_operacion_id,
                 rs.diagnostico_motivo_id,
-                COALESCE(td.nombre, rs.diagnostico_motivo) AS diagnostico_motivo,
+                COALESCE(NULLIF(TRIM(rs.diagnostico_motivo), ''), td.nombre, rs.dx_cardiologico_texto) AS diagnostico_motivo,
+                rs.dx_cardiologico_texto,
                 td.nombre AS diagnostico_motivo_nombre,
+                rs.actualizado_info_salud,
+                rs.fecha_actualizacion_info_salud,
                 rs.estatus AS estado_cita,
                 rs.estatus,
                 rs.observacion_general AS observaciones,
@@ -59,7 +66,8 @@ const getCitas = async (req, res) => {
                 p.sexo,
                 COALESCE(NULLIF(p.sexo, ''), s.nombre) AS sexo_nombre
             FROM registro_solicitud rs
-            LEFT JOIN paciente p ON rs.paciente_id = p.id
+            INNER JOIN paciente p ON rs.paciente_id = p.id AND p.estatus = 1
+            LEFT JOIN lista_centro_salud cs ON rs.centro_salud_id = cs.id
             LEFT JOIN lista_tipo_general tc ON rs.tipo_cita_id = tc.id
             LEFT JOIN lista_tipo_general tp ON rs.procedimiento_planificado_id = tp.id
             LEFT JOIN lista_tipo_general td ON rs.diagnostico_motivo_id = td.id
@@ -108,30 +116,7 @@ const getCitas = async (req, res) => {
 
         const [rows] = await db.query(query, params);
 
-        const formatEdadLimpia = (r) => {
-            if (r.fecha_nacimiento) {
-                const fn = new Date(r.fecha_nacimiento);
-                const hoy = new Date();
-                if (!Number.isNaN(fn.getTime()) && fn <= hoy) {
-                    let anos = hoy.getFullYear() - fn.getFullYear();
-                    let meses = hoy.getMonth() - fn.getMonth();
-                    let dias = hoy.getDate() - fn.getDate();
-                    if (dias < 0) {
-                        meses--;
-                        dias += new Date(hoy.getFullYear(), hoy.getMonth(), 0).getDate();
-                    }
-                    if (meses < 0) {
-                        anos--;
-                        meses += 12;
-                    }
-                    return `${anos} ${anos === 1 ? 'AÑO' : 'AÑOS'}, ${meses} ${meses === 1 ? 'MES' : 'MESES'}, ${dias} ${dias === 1 ? 'DÍA' : 'DÍAS'}`;
-                }
-            }
-            if (r.edad_informada) {
-                return `${r.edad_informada} ${String(r.unidad_edad_informada || 'AÑOS').toUpperCase()}`;
-            }
-            return '';
-        };
+        const formatEdadLimpia = (r) => formatearEdadCondicional(r);
 
         const cleaned = rows.map(r => ({
             ...r,
@@ -161,13 +146,15 @@ const getCitaPorId = async (req, res) => {
                 rs.*,
                 rs.id AS solicitud_id,
                 rs.id AS registro_solicitud_id,
+                TRIM(BOTH '\n' FROM TRIM(BOTH '\r' FROM TRIM(COALESCE(NULLIF(TRIM(rs.centro_origen_nombre), ''), cs.descripcion)))) AS centro_origen_nombre,
+                cs.descripcion AS centro_salud_nombre,
                 COALESCE(rs.fecha_cita, rs.fecha_solicitud) AS fecha_cita,
                 rs.horario_cita AS horario,
                 rs.estatus AS estado_cita,
                 rs.observacion_general AS observaciones,
                 tc.nombre AS tipo_cita_nombre,
                 COALESCE(tp.nombre, top.nombre) AS procedimiento_nombre,
-                COALESCE(td.nombre, rs.diagnostico_motivo) AS diagnostico_motivo,
+                COALESCE(NULLIF(TRIM(rs.diagnostico_motivo), ''), td.nombre, rs.dx_cardiologico_texto) AS diagnostico_motivo,
                 td.nombre AS diagnostico_motivo_nombre,
                 p.numero_historia_clinica,
                 p.pais_residencia,
@@ -191,6 +178,7 @@ const getCitaPorId = async (req, res) => {
                 COALESCE(NULLIF(p.sexo, ''), s.nombre) AS sexo_nombre
              FROM registro_solicitud rs
              LEFT JOIN paciente p ON rs.paciente_id = p.id
+             LEFT JOIN lista_centro_salud cs ON rs.centro_salud_id = cs.id
              LEFT JOIN lista_tipo_general s ON p.sexo_id = s.id AND s.tipo = 'sexo'
              LEFT JOIN lista_tipo_general tc ON rs.tipo_cita_id = tc.id
              LEFT JOIN lista_tipo_general tp ON rs.procedimiento_planificado_id = tp.id

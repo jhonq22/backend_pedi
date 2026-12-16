@@ -7,12 +7,12 @@ const inyectarAuditoria = require('../middlewares/auditMiddleware');
 
 const verificarRolEpi12 = (req, res, next) => {
   const rolId = Number(req.usuario?.rol_id);
-  if (rolId === 1 || rolId === 3 || rolId === 4) {
+  if (rolId === 1 || rolId === 3) {
     return next();
   }
   return res.status(403).json({
     status: 'error',
-    message: 'Acceso restringido al módulo EPI 12 (Información de Salud y Consulta).'
+    message: 'Acceso restringido al módulo EPI 12 (solo Información de Salud y Administración).'
   });
 };
 

@@ -121,10 +121,16 @@ const getPacientes = async (req, res) => {
                 p.cedula_madre_numero LIKE ? OR
                 p.primer_nombre LIKE ? OR
                 p.primer_apellido LIKE ? OR
-                CONCAT_WS(' ', p.primer_nombre, p.primer_apellido) LIKE ?
+                CONCAT_WS(' ', p.primer_nombre, p.primer_apellido) LIKE ? OR
+                EXISTS (
+                    SELECT 1 FROM registro_solicitud rs_q
+                    LEFT JOIN lista_centro_salud lcs_q ON lcs_q.id = rs_q.centro_salud_id
+                    WHERE rs_q.paciente_id = p.id
+                      AND (rs_q.centro_origen_nombre LIKE ? OR lcs_q.descripcion LIKE ?)
+                )
             )`);
             const term = `%${q}%`;
-            whereParams.push(term, term, term, term, term, term);
+            whereParams.push(term, term, term, term, term, term, term, term);
         }
 
         const fInicioRaw = fecha_inicio || fecha_desde;
@@ -224,6 +230,14 @@ const getPacientes = async (req, res) => {
                 p.municipio_residencia,
                 p.parroquia_residencia,
                 p.direccion_completa,
+                (
+                    SELECT COALESCE(NULLIF(TRIM(rs_c.centro_origen_nombre), ''), lcs.descripcion)
+                    FROM registro_solicitud rs_c
+                    LEFT JOIN lista_centro_salud lcs ON lcs.id = rs_c.centro_salud_id
+                    WHERE rs_c.paciente_id = p.id
+                    ORDER BY rs_c.id DESC
+                    LIMIT 1
+                ) AS centro_referencia_nombre,
                 COALESCE(NULLIF(p.contacto_telefono_principal, ''), c.telefono_principal) AS contacto_telefono_principal,
                 p.contacto_primer_nombre,
                 p.contacto_segundo_nombre,

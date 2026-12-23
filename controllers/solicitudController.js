@@ -387,12 +387,22 @@ const getExpedienteIntegral = async (req, res) => {
         const pacienteId = sol.paciente_id;
 
         // Consultas concurrentes para máxima velocidad
+        const safeJson = (v, fb = []) => {
+            if (!v) return fb;
+            if (typeof v === 'object') return v;
+            try { return JSON.parse(v); } catch { return fb; }
+        };
+
         const [
             [pacientes],
             [contactos],
+            [enfermedadActualRows],
             [antecedentes],
+            [diagnosticosNoCv],
+            [cirugiasNoCv],
             [medicamentos],
             [alergias],
+            [familiaresCv],
             [examenFisico],
             [radiografias],
             [cateterismos],
@@ -404,10 +414,14 @@ const getExpedienteIntegral = async (req, res) => {
         ] = await Promise.all([
             db.query('SELECT * FROM paciente WHERE id = ?', [pacienteId]),
             db.query('SELECT * FROM paciente_contacto_responsable WHERE paciente_id = ?', [pacienteId]),
-            db.query('SELECT * FROM historia_antecedente WHERE registro_solicitud_id = ?', [id]),
+            db.query('SELECT * FROM historia_enfermedad_actual WHERE registro_solicitud_id = ? AND estatus = 1 ORDER BY id DESC LIMIT 1', [id]),
+            db.query('SELECT * FROM historia_antecedente WHERE registro_solicitud_id = ? ORDER BY id DESC LIMIT 1', [id]),
+            db.query('SELECT * FROM historia_diagnostico_no_cardiovascular WHERE registro_solicitud_id = ? ORDER BY id ASC', [id]),
+            db.query('SELECT * FROM historia_cirugia_no_cardiovascular WHERE registro_solicitud_id = ? ORDER BY id ASC', [id]),
             db.query('SELECT * FROM historia_medicamento_habitual WHERE registro_solicitud_id = ?', [id]),
             db.query('SELECT * FROM historia_alergia WHERE registro_solicitud_id = ?', [id]),
-            db.query('SELECT * FROM historia_examen_fisico WHERE registro_solicitud_id = ?', [id]),
+            db.query('SELECT * FROM historia_antecedente_familiar WHERE registro_solicitud_id = ? ORDER BY id ASC', [id]),
+            db.query('SELECT * FROM historia_examen_fisico WHERE registro_solicitud_id = ? ORDER BY id DESC LIMIT 1', [id]),
             db.query('SELECT * FROM estudio_radiografia WHERE registro_solicitud_id = ?', [id]),
             db.query('SELECT * FROM estudio_cateterismo WHERE registro_solicitud_id = ?', [id]),
             db.query('SELECT * FROM procedimiento_quirurgico WHERE registro_solicitud_id = ?', [id]),
@@ -422,15 +436,35 @@ const getExpedienteIntegral = async (req, res) => {
             paciente.contactos = contactos;
         }
 
+        const enfermedadActual = enfermedadActualRows[0]
+            ? {
+                  ...enfermedadActualRows[0],
+                  sintomas_asociados: safeJson(enfermedadActualRows[0].sintomas_asociados_json, [])
+              }
+            : null;
+
+        const egresosUnpacked = egresos.map((eg) => ({
+            ...eg,
+            discharge_diagnoses: safeJson(eg.discharge_diagnoses_json, []),
+            discharge_medications: safeJson(eg.discharge_medications_json, []),
+            followups: safeJson(eg.followups_json, []),
+            warning_signs: safeJson(eg.warning_signs_json, []),
+            pending_results: safeJson(eg.pending_results_json, [])
+        }));
+
         res.json({
             status: 'success',
             data: {
                 solicitud: sol,
                 paciente,
+                enfermedadActual,
                 antecedentes: {
                     antecedente: antecedentes[0] || null,
+                    diagnosticos_no_cv: diagnosticosNoCv,
+                    cirugias_no_cv: cirugiasNoCv,
                     medicamentos,
-                    alergias
+                    alergias,
+                    familiares_cv: familiaresCv
                 },
                 examenFisico: examenFisico[0] || null,
                 radiografias,
@@ -438,7 +472,7 @@ const getExpedienteIntegral = async (req, res) => {
                 cirugias,
                 laboratorios,
                 evoluciones,
-                egresos,
+                egresos: egresosUnpacked,
                 cierres
             }
         });

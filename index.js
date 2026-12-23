@@ -27,6 +27,9 @@ const precargaReferenciaRoutes = require('./routes/precargaReferenciaRoutes');
 const centroSaludRoutes = require('./routes/centroSaludRoutes');
 const epi12Routes = require('./routes/epi12Routes');
 const examenesRealizadosRoutes = require('./routes/examenesRealizadosRoutes');
+const reporteConsultaRoutes = require('./routes/reporteConsultaRoutes');
+const mapaReferenciasRoutes = require('./routes/mapaReferenciasRoutes');
+const graficosReporteRoutes = require('./routes/graficosReporteRoutes');
 const { UPLOADS_ROOT, ensureUploadDirs } = require('./controllers/examenesRealizadosController');
 
 const app = express();
@@ -62,6 +65,9 @@ app.use('/api/referencias', precargaReferenciaRoutes);
 app.use('/api/centros-salud', centroSaludRoutes);
 app.use('/api/epi12', epi12Routes);
 app.use('/api/examenes-realizados', examenesRealizadosRoutes);
+app.use('/api/reportes-consulta', reporteConsultaRoutes);
+app.use('/api/reportes/mapa-referencias', mapaReferenciasRoutes);
+app.use('/api/reportes/graficos', graficosReporteRoutes);
 
 // Ruta base para comprobación de estado y documentación de endpoints
 app.get('/', (req, res) => {
